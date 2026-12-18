@@ -1,0 +1,299 @@
+import { T } from "./tr.js";
+import { act, api, gb, h, num, openUrl, progress, toast } from "./util.js";
+
+// Her sayfa {root, update(state)}. update yalnızca görünen veri değişince çizer; böylece tıklamalar kaybolmaz.
+function live(root, pick, draw) {
+  let last = "";
+  return {
+    root,
+    update(state) {
+      const now = JSON.stringify(pick(state));
+      if (now === last) return;
+      last = now;
+      root.replaceChildren(...draw(state).flat().filter(Boolean));
+    },
+  };
+}
+
+const job = (state, key) => state.jobs.find((j) => j.key === key);
+const model = (state, id) => state.models.find((m) => m.id === id);
+const modelName = (m) => [m.name, m.quant].filter(Boolean).join(" ");
+
+// -- ilk açılış ------------------------------------------------------------------
+
+export function setupPage() {
+  const S = T.setup;
+  let plan = null;
+  const page = live(h("div.welcome"), (s) => [s.jobs, s.config, s.settings, plan, s.library.dir], (state) => {
+    const head = [h("span.rune", { lang: "otk" }, T.rune)];
+    const { jobs, config, hardware } = state;
+    if (jobs.length) {
+      const stopped = jobs.some((j) => j.state === "paused" || j.state === "error");
+      const running = jobs.some((j) => j.state === "running");
+      const names = (j) => (j.key === "runtime" ? "llama.cpp" : modelName(model(state, j.key.slice(6))));
+      return [head, h("h1", S.installing), h("p.muted", S.installingLead),
+        jobs.map((j) => h("div.card", h("strong", names(j)), j.state === "done" ? h("div.small.ok", "Tamam") : progress(j))),
+        running
+          ? h("button.btn", { onclick: act(() => Promise.all(jobs.map((j) => j.key === "runtime" ? api("runtime/pause", {}) : api(`models/${j.key.slice(6)}/pause`, {})))) }, S.pause)
+          : stopped
+            ? h("button.btn.primary", { onclick: act(() => api("setup", {})) }, S.resume)
+            : h("p.muted", S.almost)];
+    }
+    const chat = model(state, config.chat_model);
+    const embed = model(state, config.embed_model);
+    const row = (a, ...b) => [h("dt", a), h("dd", ...b)];
+    return [head, h("h1", T.app), h("p", S.lead),
+      h("dl",
+        row(S.gpu, hardware.gpu ? `${hardware.gpu.name}, ${Math.round(hardware.gpu.vram / 1024)} GB` : S.noGpu),
+        row(S.ram, `${Math.round(hardware.ram / 1024)} GB`),
+        row(S.model, modelName(chat)), row(S.embed, modelName(embed)),
+        row(S.size, plan ? gb(plan.size) : "…"),
+        row(S.folder, state.library.dir + " ", h("button.link", { onclick: act(() => api("folder", { key: "library_dir" })) }, S.change))),
+      h("p.small.muted", S.privacy),
+      h("button.btn.primary.big", { onclick: act(() => api("setup", {})) }, S.start),
+      h("p.small.muted", { style: "margin-top:20px" }, T.abt.built + " — ", h("button.link", { onclick: () => openUrl("https://bilge.gov.tr/license") }, "bilge.gov.tr/license"))];
+  });
+  api("setup").then((p) => (plan = p), (e) => toast(e.message));
+  return page;
+}
+
+// -- kütüphane -------------------------------------------------------------------
+
+export function libraryPage() {
+  const L = T.lib;
+  const info = live(h("div"), (s) => [s.library, s.config, s.chat.state], (state) => {
+    const l = state.library;
+    const bar = (d, t) => h("div.bar", h("i", { style: `width:${t ? (100 * d) / t : 0}%` }));
+    let status;
+    if (l.phase === "indexing") status = [h("div", L.indexing(num(l.done), num(l.total), l.name)), bar(l.done, l.total)];
+    else if (state.config.embed_device === "off") status = h("div.muted", L.embedOff);
+    else if (l.embedded < l.chunks) status = [h("div", L.embedding(num(l.embedded), num(l.chunks))), bar(l.embedded, l.chunks), h("div.small.muted", [l.eta && L.left(l.eta), L.embeddingHelp, state.config.embed_bulk && state.chat.state === "ready" && l.chunks - l.embedded >= 300 && L.bulkSoon].filter(Boolean).join(" "))];
+    else status = l.files ? h("div.ok", L.upToDate) : null;
+    const list = (title, help, files) => files.length
+      ? h("details", h("summary", `${title} (${files.length})`), help && h("p.small.muted", help), h("ul.files.small", files.map((f) => h("li", f))))
+      : null;
+    return [h("div.card", h("div.row", h("strong.grow", l.dir), h("span.muted", L.summary(num(l.files), num(l.chunks)))), status),
+      l.error && h("p.error", l.error), list(L.textless, L.textlessHelp, l.textless), list(L.failed, "", l.failed)];
+  });
+  const over = (on) => (e) => {
+    e.preventDefault();
+    drop.classList.toggle("over", on);
+  };
+  const drop = h("div.drop", {
+    ondragover: over(true), ondragleave: over(false),
+    ondrop: async (e) => {
+      over(false)(e);
+      const files = [...e.dataTransfer.files];
+      const good = files.filter((f) => /\.(pdf|docx|md|txt)$/i.test(f.name));
+      if (good.length < files.length) toast(L.unsupported);
+      let added = 0;
+      for (const f of good) {
+        const r = await fetch("/api/library/upload?name=" + encodeURIComponent(f.name), { method: "POST", body: f });
+        if (r.ok) added++;
+        else toast((await r.json()).error);
+      }
+      if (added) toast(L.uploaded(added));
+    },
+  }, L.drop);
+  const root = h("div.page", h("h1", T.library), h("p.muted", L.lead),
+    h("div.row",
+      h("button.btn.primary", { onclick: act(() => api("library/open", {})) }, L.open),
+      h("button.btn", { onclick: act(async () => {
+        const { added } = await api("library/add", {});
+        if (added) toast(L.uploaded(added));
+      }) }, L.add),
+      h("button.btn", { onclick: act(() => api("folder", { key: "library_dir" })) }, L.choose)),
+    drop, info.root);
+  return { root, update: info.update };
+}
+
+// -- modeller --------------------------------------------------------------------
+
+export function modelsPage() {
+  const M = T.mod;
+  return live(h("div.page"), (s) => [s.models, s.jobs, s.config, s.models_dir], (state) => {
+    const { config } = state;
+    const call = (m, action) => act(() => api(`models/${m.id}/${action}`, {}));
+    const card = (m) => {
+      const j = job(state, "model:" + m.id);
+      const active = m.id === config.chat_model || m.id === config.embed_model;
+      const running = j?.state === "running";
+      const buttons = [];
+      if (running) buttons.push(h("button.btn", { onclick: call(m, "pause") }, M.pause));
+      else if (!m.installed && !m.local) buttons.push(h("button.btn.primary", { onclick: call(m, "download") }, m.partial ? M.resume : M.download));
+      if (m.installed && !active) buttons.push(h("button.btn", { onclick: call(m, "use") }, M.use));
+      if (!running && !active && (m.installed || m.partial || m.local)) {
+        buttons.push(h("button.btn.danger", { onclick: act(async () => {
+          if (m.local || confirm(M.confirm(modelName(m)))) await api(`models/${m.id}/delete`, {});
+        }) }, M.remove));
+      }
+      return h("div.card",
+        h("div.row", h("div.grow",
+          h("div.row", h("strong", modelName(m)), h("span.muted.small", gb(m.size)),
+            active && h("span.tag.on", M.active), m.id === state.recommended && h("span.tag", M.recommended)),
+          h("div.small.muted", m.local ? `${M.local}: ${m.path}` : m.note),
+          m.local && !m.installed && h("div.small.error", M.missing)), buttons),
+        j && (running || j.error) && progress(j));
+    };
+    const of = (kind) => state.models.filter((m) => m.kind === kind).map(card);
+    const pageOf = (kind) => h("button.link.small", { onclick: () => openUrl(state.models.find((m) => m.kind === kind).page) }, M.page);
+    return [h("h1", T.models), h("p.muted", M.lead),
+      h("div.row", h("h2.grow", M.chat), pageOf("chat")), of("chat"),
+      h("div", h("button.btn", { onclick: act(() => api("models/add", {})) }, M.add)),
+      h("div.row", h("h2.grow", M.embed), pageOf("embed")), of("embed"),
+      h("p.small.muted", { style: "margin-top:20px" }, `${M.folder}: ${state.models_dir} `,
+        h("button.link", { onclick: act(() => api("folder", { key: "models_dir" })) }, T.setup.change))];
+  });
+}
+
+// -- ayarlar ---------------------------------------------------------------------
+
+const CHOICES = {
+  ctx: ["auto", 8192, 16384, 24576, 32768, 40960],
+  embed_device: ["auto", "cpu", "gpu", "off"],
+  backend: ["auto", "cuda", "vulkan", "rocm", "cpu"],
+  kv_type: ["auto", "f16", "q8_0", "q4_0"],
+  flash_attn: ["auto", "on", "off"],
+  check_updates: ["on", "off"],
+};
+const NUMBERS = {
+  gpu_layers: [0, 999, 1], threads: [1, 256, 1], embed_threads: [1, 256, 1], temperature: [0, 2, 0.05],
+  top_p: [0.05, 1, 0.01], presence_penalty: [0, 2, 0.1], repeat_penalty: [1, 2, 0.01], max_tokens: [256, 32768, 256],
+};
+
+export function settingsPage(app) {
+  const S = T.set;
+  const saved = app.state.settings;
+  let draft = {};
+  const hints = {};
+  const value = (key) => draft[key] ?? saved[key];
+  const memory = h("p.small");
+  const save = h("button.btn.primary", { onclick: act(async () => {
+    await api("settings", draft);
+    toast(S.saved);
+    app.go("settings", true);
+  }) }, S.save);
+  const bar = h("div.row.sticky", { hidden: true }, save, h("button.btn", { onclick: () => app.go("settings", true) }, S.undo));
+
+  const show = (key, v) => (typeof v === "number" ? num(v) : S.options[v] || (v === "auto" ? S.auto : v));
+
+  async function changed(key, v) {
+    draft[key] = v;
+    if (v === saved[key]) delete draft[key];
+    bar.hidden = !Object.keys(draft).length;
+    try {
+      paint(await api("preview", draft));
+      save.disabled = false;
+    } catch (e) {
+      save.disabled = true;
+      memory.textContent = e.message;
+    }
+  }
+
+  function paint(cfg) {
+    for (const [key, el] of Object.entries(hints)) {
+      const v = key === "backend" ? cfg.backend.replace(/-.*/, "") : cfg[key];
+      el.textContent = value(key) === "auto" && v !== "auto" ? S.chosen(show(key, v)) : "";
+    }
+    const g = (mib) => (mib / 1024).toLocaleString("tr", { maximumFractionDigits: 1 });
+    const known = !value("chat_model").startsWith("yerel-");
+    memory.className = "small " + (cfg.vram_total && known && !cfg.fits ? "error" : "muted");
+    memory.textContent = !cfg.vram_total ? S.vramCpu : !known ? S.vramUnknown
+      : S.vram(g(cfg.vram_used), g(cfg.vram_total)) + (cfg.fits ? "" : ". " + S.over);
+  }
+
+  function field(key) {
+    const [name, help] = S.fields[key];
+    let input;
+    if (CHOICES[key]) {
+      const options = CHOICES[key].includes(saved[key]) ? CHOICES[key] : [...CHOICES[key], saved[key]];
+      input = h("select", { id: key, onchange: (e) => changed(key, options[e.target.selectedIndex]) },
+        options.map((v) => h("option", { selected: v === saved[key] }, show(key, v))));
+    } else {
+      const [min, max, step] = NUMBERS[key];
+      const auto = key in app.state.config; // Otomatik seçeneği olan sayı: boş bırakılır
+      input = h("input", { id: key, type: "number", min, max, step, placeholder: auto ? S.auto : "",
+        value: saved[key] === "auto" ? "" : saved[key],
+        onchange: (e) => changed(key, e.target.value === "" ? (auto ? "auto" : saved[key]) : Number(e.target.value)) });
+    }
+    hints[key] = h("div.value");
+    return h("div.field", h("label", { htmlFor: key }, name), input, help ? h("div.help", help) : h("div.help"), hints[key]);
+  }
+  const group = (title, keys) => [title && h("h2", title), h("div.card", keys.map(field))];
+
+  const runtime = live(h("div.card"), (s) => [s.runtime, s.config.backend, s.jobs.filter((j) => j.key === "runtime"), s.settings.runtime_previous], (state) => {
+    const { active, installed } = state.runtime;
+    const j = job(state, "runtime");
+    const call = (what) => act(() => api("runtime/" + what, {}));
+    const wanted = state.config.backend;
+    const names = { "cuda-13": "CUDA 13", "cuda-12": "CUDA 12", vulkan: "Vulkan", rocm: "ROCm", cpu: "CPU" };
+    const before = installed.find((r) => r.id === state.settings.runtime_previous && r.ok);
+    const body = [h("div", active ? S.runtime(active.name, active.tag) : S.runtimeNone)];
+    if (active && !active.ok) body.push(h("p.error", S.runtimeBroken));
+    if (j && (j.state === "running" || j.error)) body.push(progress(j));
+    if (j?.state === "running") body.push(h("button.btn", { onclick: call("pause") }, T.setup.pause));
+    else {
+      body.push(h("div.row", { style: "margin-top:10px" },
+        (!active || !active.ok) && h("button.btn.primary", { onclick: call("install") }, S.repair),
+        active?.ok && active.backend !== wanted && h("button.btn.primary", { onclick: call("install") }, S.switchTo(names[wanted])),
+        h("button.btn", { onclick: call("update") }, S.update),
+        before && h("button.btn", { onclick: call("rollback") }, S.back(`${before.name} ${before.tag}`)),
+        h("button.btn", { onclick: act(() => api("logs", {})) }, S.logs)));
+    }
+    body.push(h("p.small.muted", { style: "margin:10px 0 0" }, S.updateHelp));
+    return body;
+  });
+
+  const version = live(h("div.card"), (s) => [s.version, s.update, s.jobs.filter((j) => j.key === "app-update")], (state) => {
+    const { update } = state;
+    const j = job(state, "app-update");
+    const call = (what) => act(() => api("update/" + what, {}));
+    const body = [h("div", S.app.current(state.version))];
+    if (update.version) {
+      body.push(h("p", { style: "margin-top:8px" }, h("strong", S.app.available(update.version, update.size && gb(update.size)))));
+      if (update.notes) body.push(h("details", h("summary", S.app.notes), h("div.small.notes", update.notes)));
+    } else if (update.state === "ready") body.push(h("div.small.ok", S.app.latest));
+    else if (update.state === "error") body.push(h("div.small.error", S.app.error));
+    if (j && (j.state === "running" || j.error)) body.push(progress(j));
+    body.push(h("div.row", { style: "margin-top:10px" },
+      j?.state === "running" ? h("button.btn", { onclick: call("pause") }, T.setup.pause)
+        : update.installable && h("button.btn.primary", { onclick: call("install") }, S.app.install),
+      update.version && h("button.btn", { onclick: () => openUrl(update.page) }, S.app.page),
+      !update.version && h("button.btn", { disabled: update.state === "checking", onclick: call("check") }, update.state === "checking" ? S.app.checking : S.app.check)));
+    if (update.version) body.push(h("p.small.muted", { style: "margin:10px 0 0" }, S.app.help));
+    return body;
+  });
+
+  const root = h("div.page", h("h1", T.settings), h("p.muted", S.lead),
+    group(S.groups.general, ["ctx", "embed_device", "backend"]), memory,
+    h("h2", S.groups.llama), runtime.root,
+    h("h2", S.app.title), version.root,
+    h("details", h("summary", S.advanced),
+      group(S.groups.chat, ["kv_type", "gpu_layers", "flash_attn", "threads"]),
+      group(S.groups.sampling, ["temperature", "top_p", "presence_penalty", "repeat_penalty", "max_tokens"]),
+      group(S.groups.embed, ["embed_threads"]),
+      group(S.app.title, ["check_updates"])),
+    bar);
+  paint(app.state.config);
+  return {
+    root,
+    update(state) {
+      runtime.update(state);
+      version.update(state);
+    },
+  };
+}
+
+// -- hakkında --------------------------------------------------------------------
+
+export function aboutPage() {
+  const A = T.abt;
+  return live(h("div.page"), (s) => s.version, (state) => [
+    h("div.rune", { lang: "otk", style: "font-size:28px" }, T.rune),
+    h("h1", T.app), h("p.muted", A.version(state.version)),
+    h("div.card",
+      h("p", h("strong", A.built), " — ", h("button.link", { onclick: () => openUrl("https://bilge.gov.tr/license") }, "https://bilge.gov.tr/license")),
+      h("p.muted", A.builtTr), h("p", A.text), h("p", A.ai)),
+    h("p.small.muted", A.license), h("p.small.muted", A.uses),
+  ]);
+}

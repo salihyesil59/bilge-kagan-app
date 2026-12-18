@@ -1,0 +1,361 @@
+"""Uygulamanın parçalarını bir arada tutar: ayarlar, indirmeler, model sunucuları, kütüphane ve sohbetler."""
+
+from __future__ import annotations
+
+import subprocess
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+from bilge_kagan import hardware, llama
+from bilge_kagan.agent import Agent, explain
+from bilge_kagan.downloads import Jobs
+from bilge_kagan.library import LibraryService
+from bilge_kagan.models import Models
+from bilge_kagan.runtime import Runtime
+from bilge_kagan.settings import Settings, validate
+from bilge_kagan.store import Store
+from bilge_kagan.update import Updates
+
+# Arama modeli işlemcideyken çok parça birikirse (ölçüm: GPU 30, CPU 0,3 parça/sn) sohbet boştayken GPU'ya alınır.
+BULK_MIN = 300  # parça
+BULK_IDLE = 60  # saniye: son cevaptan sonra beklenen süre
+BULK_STALL = 180  # saniye: ilerleme yoksa vazgeçilir
+BULK_CHECK = 5  # saniye
+
+
+class Busy(Exception):
+    """Şu anda yapılamayan istek; metni kullanıcıya gösterilir."""
+
+
+class Engine:
+    def __init__(self) -> None:
+        self.settings = Settings()
+        self.jobs = Jobs()
+        self.models = Models(self.settings, self.jobs)
+        self.runtime = Runtime(self.settings, self.jobs)
+        self.store = Store()
+        self.updates = Updates(self.jobs)
+        self.hw = hardware.detect()
+        self.chat = llama.Server("chat")
+        self.embed = llama.Server("embed")
+        self.library = LibraryService(self.settings.library_dir())
+        self.ctx = 0  # sohbet modelinin gerçekte açıldığı bağlam
+        self.notice = ""
+        self._running: dict[str, list[str]] = {}  # açık sunucuların komut satırı
+        self._loading = threading.Lock()
+        self._answering = threading.Lock()
+        self._writing = False
+        self._stop = threading.Event()
+        self._closed = False
+        self._active = time.monotonic()  # sohbetin en son kullanıldığı an
+        self._bulk_ok = True
+        self._bulk_left = (0, 0.0)  # bekleyen parça ve bu sayının değiştiği an
+        self._bulk_thread: threading.Thread | None = None
+
+    # -- ayarlar ---------------------------------------------------------------
+
+    def config(self) -> dict:
+        """ "auto" değerleri çözülmüş ayarlar."""
+        return self.preview({})
+
+    def preview(self, changes: dict) -> dict:
+        """Kaydedilmemiş ayarlarla ne seçileceği (ayar ekranındaki bellek tahmini)."""
+        draft = {**self.settings.data, **{k: validate(k, v) for k, v in changes.items()}}
+        local = any(m["id"] == draft["chat_model"] for m in draft["local_models"])
+        return hardware.resolve(self.hw, draft, self.models.get(draft["chat_model"]) if local else None)
+
+    def update_settings(self, changes: dict) -> None:
+        self.settings.update(changes)
+        if "library_dir" in changes:
+            self.library.change_folder(self.settings.library_dir())
+            self._running.pop("embed", None)
+        self.load()
+
+    # -- kurulum ---------------------------------------------------------------
+
+    def setup_plan(self) -> dict:
+        """İlk açılışta kurulacaklar ve indirilecek toplam boyut."""
+        cfg = self.config()
+        wanted = [self.models.get(cfg["chat_model"]), self.models.get(cfg["embed_model"])]
+        runtime = 0 if self._runtime_ok(cfg) else self.runtime.download_size(cfg["backend"])
+        return {"size": runtime + sum(m["size"] for m in wanted if not m["installed"])}
+
+    def _runtime_ok(self, cfg: dict) -> bool:
+        active = self.runtime.active()
+        return bool(active and active["ok"] and active["backend"] in (cfg["backend"], ""))
+
+    def setup(self) -> None:
+        """Eksikleri indirir, sonra modelleri açar. Yeniden çağrılınca kaldığı yerden sürer."""
+        cfg = self.config()
+        self.settings.library_dir().mkdir(parents=True, exist_ok=True)
+        jobs = []
+        if not self._runtime_ok(cfg):
+            jobs.append(self.runtime.install(cfg["backend"]))
+        for model_id in (cfg["chat_model"], cfg["embed_model"]):
+            if not self.models.get(model_id)["installed"]:
+                jobs.append(self.models.download(model_id))
+
+        def finish() -> None:
+            for job in jobs:
+                job.thread.join()
+            if all(job.state == "done" for job in jobs) and not self._closed:
+                self.settings.update({"setup_done": True})
+                self.load()
+
+        threading.Thread(target=finish, name="setup", daemon=True).start()
+
+    def install_runtime(self, latest: bool) -> None:
+        """Test edilmiş (onarım, backend değişimi) ya da en yeni llama.cpp'yi kurar ve dener."""
+        active = self.runtime.active()
+        if active and not active["ok"]:  # onarımda eksik dosyaların yerine yazılacak
+            self.close_servers()
+        job = self.runtime.install(self.config()["backend"], latest, self._check_runtime)
+
+        def finish() -> None:
+            job.thread.join()
+            if not self._closed:
+                self.load()
+
+        threading.Thread(target=finish, name="runtime-finish", daemon=True).start()
+
+    def _check_runtime(self, runtime_id: str) -> None:
+        exe, env = self.runtime.command(runtime_id)
+        cfg = self.config()
+        model = self.models.get(cfg["chat_model"])
+        if not model["installed"]:
+            subprocess.run(
+                [str(exe), "--version"], env=env, check=True, timeout=60, capture_output=True,
+                creationflags=hardware.NO_WINDOW,
+            )  # fmt: skip
+            return
+        with self._answering:
+            self._end_bulk()
+            self._try_chat(exe, env, model["path"], cfg)
+
+    def _try_chat(self, exe: Path, env: dict, model: str, cfg: dict) -> None:
+        with self._loading:
+            self._running.pop("chat", None)
+            llama.start_chat(self.chat, exe, env, model, cfg)
+            with self.chat.post("/v1/chat/completions", {
+                "messages": [{"role": "user", "content": "Merhaba"}], "max_tokens": 8,
+            }, timeout=120) as r:  # fmt: skip
+                r.read()
+
+    def rollback(self) -> None:
+        self.runtime.activate(self.settings["runtime_previous"])
+        self.load()
+
+    # -- model sunucuları --------------------------------------------------------
+
+    def load(self) -> None:
+        """Modelleri ayarlara uygun hâle getirir (arka planda); değişmeyen sunucu yeniden açılmaz."""
+        threading.Thread(target=self._load, name="load", daemon=True).start()
+
+    def _load(self) -> None:
+        with self._loading:
+            if self._closed or not self.settings["setup_done"]:
+                return
+            self.library.start()
+            if self._bulk_thread is None:
+                self._bulk_thread = threading.Thread(target=self._bulk_loop, name="bulk", daemon=True)
+                self._bulk_thread.start()
+            cfg = self.config()
+            try:
+                exe, env = self.runtime.command()
+            except FileNotFoundError as e:
+                self.chat.state, self.chat.error = "error", str(e)
+                return
+            self._load_embed(exe, env, cfg)
+            self._load_chat(exe, env, cfg)
+
+    def _load_chat(self, exe: Path, env: dict, cfg: dict) -> None:
+        model = self.models.get(cfg["chat_model"])
+        if not model["installed"]:
+            self.chat.stop()
+            self.chat.state = "error"
+            self.chat.error = f"{model['name']} {model['quant']} indirilmemiş. Modeller sayfasından indirin."
+            return
+        wanted = [str(exe), *llama.chat_args(model["path"], cfg, cfg["ctx"])]
+        if self.chat.alive() and self._running.get("chat") == wanted:
+            return
+        self._stop.set()  # süren cevap varsa bitsin
+        self.notice = ""
+        try:
+            self.ctx = llama.start_chat(self.chat, exe, env, model["path"], cfg)
+            self._running["chat"] = wanted
+            self._active = time.monotonic()
+            if self.ctx < cfg["ctx"]:
+                self.notice = f"Bellek yetmediği için bağlam {cfg['ctx']} yerine {self.ctx} token ile açıldı."
+        except (llama.ServerError, OSError):
+            self._running.pop("chat", None)  # hata sunucunun durumunda; arayüz gösterir
+
+    def _load_embed(self, exe: Path, env: dict, cfg: dict) -> None:
+        model = self.models.get(cfg["embed_model"])
+        if cfg["embed_device"] == "off" or not model["installed"]:
+            self.embed.stop()
+            self._running.pop("embed", None)
+            self.library.connect("", "", "")
+            return
+        wanted = [str(exe), *llama.embed_args(model["path"], cfg)]
+        if self.embed.alive() and self._running.get("embed") == wanted:
+            return
+        self.library.connect("", "", "")
+        try:
+            self.embed.start(exe, env, llama.embed_args(model["path"], cfg))
+            self._running["embed"] = wanted
+            self.library.connect(self.embed.url, self.embed.key, model["name"], cfg["embed_device"] == "gpu")
+        except (llama.ServerError, OSError):
+            self._running.pop("embed", None)  # kelime araması çalışmaya devam eder
+
+    # -- toplu hazırlık ----------------------------------------------------------
+
+    def _bulk_loop(self) -> None:
+        while not self._closed:
+            time.sleep(BULK_CHECK)
+            self._bulk_step()
+
+    def _bulk_step(self) -> None:
+        """Çok parça bekliyorsa ve sohbet boştaysa ekran kartını arama modeline verir; iş bitince geri alır."""
+        library, now = self.library.status(), time.monotonic()
+        left = library["chunks"] - library["embedded"]
+        if self.chat.state == "resting":
+            if left != self._bulk_left[0]:
+                self._bulk_left = (left, now)
+            stalled = now - self._bulk_left[1] > BULK_STALL
+            if stalled:
+                self._bulk_ok = False  # bu oturumda yeniden denenmez; işlemcide sürer
+            if stalled or not left:
+                self._load()
+        elif (
+            left >= BULK_MIN
+            and self._bulk_ok
+            and library["phase"] != "indexing"
+            and self.chat.state == self.embed.state == "ready"
+            and now - self._active > BULK_IDLE
+            and self.config()["embed_bulk"]
+        ):
+            self._start_bulk(left)
+
+    def _start_bulk(self, left: int) -> None:
+        if not self._answering.acquire(blocking=False):
+            return
+        try:
+            with self._loading:
+                if self._closed:
+                    return
+                exe, env = self.runtime.command()
+                cfg = self.config()
+                model = self.models.get(cfg["embed_model"])
+                self._running.clear()
+                self.library.connect("", "", "")
+                self.chat.stop()
+                self.chat.state = "resting"
+                self._bulk_left = (left, time.monotonic())
+                self.embed.start(exe, env, llama.embed_args(model["path"], {**cfg, "embed_device": "gpu"}))
+                self.library.connect(self.embed.url, self.embed.key, model["name"], True)
+                return
+        except (llama.ServerError, OSError):
+            self._bulk_ok = False
+        finally:
+            self._answering.release()
+        self._load()
+
+    def _end_bulk(self) -> None:
+        if self.chat.state == "resting":
+            self._load()
+
+    def wake(self) -> None:
+        """Kullanıcı yazmaya başladı: dinlenen model, soru gelene kadar açılmış olsun."""
+        self._active = time.monotonic()
+        if self.chat.state == "resting":
+            self.load()
+
+    def close_servers(self) -> None:
+        self._running.clear()
+        self.library.connect("", "", "")
+        self.chat.stop()
+        self.embed.stop()
+
+    # -- sohbet ------------------------------------------------------------------
+
+    def answer(self, chat_id: int, text: str) -> Iterator[dict]:
+        """Mesajı kaydeder, cevabı olay olay üretir ve sonunda onu da kaydeder."""
+        while not self._answering.acquire(timeout=0.1):  # modeller yer değiştiriyorsa bitmesi beklenir
+            if self._writing:
+                raise Busy("Bir cevap hâlâ yazılıyor.")
+        self._writing = True
+        try:
+            self.library.hold.set()
+            self._end_bulk()
+            if self.chat.state != "ready" or not self.chat.alive():
+                if self.chat.state == "ready":  # sunucu kendiliğinden kapanmış
+                    self._running.pop("chat", None)
+                    self.load()
+                    raise Busy("Model kapanmış, yeniden açılıyor. Birazdan tekrar deneyin.")
+                raise Busy(self.chat.error or "Model henüz hazır değil.")
+            self._stop.clear()
+            turns, sources = self.store.history(chat_id)
+            before = {s["n"] for s in sources}
+            self.store.add(chat_id, "user", text)
+            agent = Agent(self.chat, self.library, self.settings, self.ctx)
+            steps: dict[str, dict] = {}
+            try:
+                for event in agent.run(turns, text, sources, self._stop):
+                    if event["type"] == "tool":
+                        steps[event["id"]] = {k: event[k] for k in ("name", "args")}
+                    elif event["type"] == "tool_result":
+                        steps[event["id"]].update(sources=event["sources"], error=event["error"])
+                        used = [s for s in sources if s["n"] in event["sources"]]
+                        event = {**event, "sources": used}
+                    elif event["type"] == "done":
+                        shown = {n for s in steps.values() for n in s.get("sources", [])}
+                        data = {
+                            "reasoning": event["reasoning"],
+                            "steps": list(steps.values()),
+                            "sources": [s for s in sources if s["n"] in shown or s["n"] not in before],
+                            "trace": event["trace"],
+                        }
+                        self.store.add(chat_id, "assistant", event["content"], data)
+                        event = {k: event[k] for k in ("type", "content")}
+                    yield event
+            except Exception as e:  # ağ, model ya da kütüphane hatası: sohbet açık kalsın, neden gösterilsin
+                message = explain(e)
+                self.store.add(chat_id, "assistant", "", {"error": message, "steps": list(steps.values())})
+                yield {"type": "error", "text": message}
+        finally:
+            self._active = time.monotonic()
+            self.library.hold.clear()
+            self.library.wake()
+            self._writing = False
+            self._answering.release()
+
+    def stop_answer(self) -> None:
+        self._stop.set()
+
+    # -- durum -------------------------------------------------------------------
+
+    def state(self) -> dict:
+        cfg = self.config()
+        return {
+            "settings": self.settings.data,
+            "config": cfg,
+            "hardware": self.hw.info(),
+            "jobs": self.jobs.info(),
+            "models": [{k: v for k, v in m.items() if k not in ("url", "sha256")} for m in self.models.all()],
+            "runtime": {"active": self.runtime.active(), "installed": self.runtime.installed()},
+            "chat": {"state": self.chat.state, "error": self.chat.error, "ctx": self.ctx, "notice": self.notice},
+            "embed": {"state": self.embed.state, "error": self.embed.error},
+            "library": self.library.status(),
+            "update": self.updates.info(),
+            "models_dir": str(self.settings.models_dir()),
+        }
+
+    def close(self) -> None:
+        self._closed = True
+        self._stop.set()
+        self.jobs.stop_all()
+        self.library.close()
+        self.chat.stop()
+        self.embed.stop()

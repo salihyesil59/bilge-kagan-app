@@ -1,0 +1,47 @@
+[project]
+name = "bilge-kagan"
+dynamic = ["version"]
+description = "Bilge Kağan: kendi belgelerinizde ve web'de arama yapan, bilgisayarınızda çalışan Türkçe asistan."
+requires-python = ">=3.13"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+    "local-library",
+    "pypdfium2>=4.30",
+    "pywebview>=5",
+    "starlette>=0.40",
+    "uvicorn>=0.30",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6", "httpx>=0.27", "pyinstaller>=6"]
+
+[project.gui-scripts]
+bilge-kagan = "bilge_kagan.app:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.dynamic]
+version = { attr = "bilge_kagan.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+bilge_kagan = ["*.json", "ui/**/*"]
+
+[tool.uv.sources]
+local-library = { git = "https://github.com/salihyesil59/local-library", rev = "8af38801ee1921cca0c81d0f50c548f79df38378" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]

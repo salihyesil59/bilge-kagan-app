@@ -1,0 +1,154 @@
+{
+ "models": [
+  {
+   "id": "Kagan-Bilge-9B-Q8_0",
+   "kind": "chat",
+   "name": "Kagan-Bilge-9B",
+   "quant": "Q8_0",
+   "note": "En yüksek kalite. 16 GB ekran kartı belleği için.",
+   "file": "Kagan-Bilge-9B-Q8_0.gguf",
+   "size": 9602706336,
+   "sha256": "cfeb9306c44dbf1893b8b44e9b71be680b40a312b08a1346feed5ccd69d280ef",
+   "url": "https://huggingface.co/salihyesil59/Kagan-Bilge-9B-GGUF/resolve/9ce22391f532bffbb0b0542093c58fe63492ab10/Kagan-Bilge-9B-Q8_0.gguf",
+   "page": "https://huggingface.co/salihyesil59/Kagan-Bilge-9B-GGUF",
+   "layers": 36,
+   "kv_heads": 8,
+   "head_dim": 128,
+   "max_ctx": 40960
+  },
+  {
+   "id": "Kagan-Bilge-9B-Q4_K_M",
+   "kind": "chat",
+   "name": "Kagan-Bilge-9B",
+   "quant": "Q4_K_M",
+   "note": "Dengeli. 12 GB ekran kartı belleği için.",
+   "file": "Kagan-Bilge-9B-Q4_K_M.gguf",
+   "size": 5531040672,
+   "sha256": "5cec0b10bcfe36a2572803c4a7fbe79d83f4e5ee8251aa062edf230d8bbfe1d2",
+   "url": "https://huggingface.co/salihyesil59/Kagan-Bilge-9B-GGUF/resolve/9ce22391f532bffbb0b0542093c58fe63492ab10/Kagan-Bilge-9B-Q4_K_M.gguf",
+   "page": "https://huggingface.co/salihyesil59/Kagan-Bilge-9B-GGUF",
+   "layers": 36,
+   "kv_heads": 8,
+   "head_dim": 128,
+   "max_ctx": 40960
+  },
+  {
+   "id": "Kagan-Bilge-9B-IQ4_XS",
+   "kind": "chat",
+   "name": "Kagan-Bilge-9B",
+   "quant": "IQ4_XS",
+   "note": "8 GB ekran kartı belleği için.",
+   "file": "Kagan-Bilge-9B-IQ4_XS.gguf",
+   "size": 4998871968,
+   "sha256": "aeb6a02c2213426357c0afe52fb69ba99b15d0d9b964d60b2beaa4202fda2710",
+   "url": "https://huggingface.co/salihyesil59/Kagan-Bilge-9B-GGUF/resolve/9ce22391f532bffbb0b0542093c58fe63492ab10/Kagan-Bilge-9B-IQ4_XS.gguf",
+   "page": "https://huggingface.co/salihyesil59/Kagan-Bilge-9B-GGUF",
+   "layers": 36,
+   "kv_heads": 8,
+   "head_dim": 128,
+   "max_ctx": 40960
+  },
+  {
+   "id": "Kagan-Bilge-9B-IQ3_XXS",
+   "kind": "chat",
+   "name": "Kagan-Bilge-9B",
+   "quant": "IQ3_XXS",
+   "note": "En küçüğü. 6 GB ekran kartı belleği ya da az RAM için.",
+   "file": "Kagan-Bilge-9B-IQ3_XXS.gguf",
+   "size": 3679804320,
+   "sha256": "dcd9346af9a031d6d103baf203787148149f9d3fc526966bcd6d00f0958c110e",
+   "url": "https://huggingface.co/salihyesil59/Kagan-Bilge-9B-GGUF/resolve/9ce22391f532bffbb0b0542093c58fe63492ab10/Kagan-Bilge-9B-IQ3_XXS.gguf",
+   "page": "https://huggingface.co/salihyesil59/Kagan-Bilge-9B-GGUF",
+   "layers": 36,
+   "kv_heads": 8,
+   "head_dim": 128,
+   "max_ctx": 40960
+  },
+  {
+   "id": "Kagan-Bilge-embedding-1B-Q8_0",
+   "kind": "embed",
+   "name": "Kagan-Bilge-embedding-1B",
+   "quant": "Q8_0",
+   "note": "Önerilen.",
+   "file": "Kagan-Bilge-embedding-1B-Q8_0.gguf",
+   "size": 1353119392,
+   "sha256": "9d7c16eed9010f8050310116701c4782f44423bc4872eb41d0c32a38df833e90",
+   "url": "https://huggingface.co/salihyesil59/Kagan-Bilge-embedding-1B-GGUF/resolve/7f5a6234376aa41b58bb0dff7143fb34df34121d/Kagan-Bilge-embedding-1B-Q8_0.gguf",
+   "page": "https://huggingface.co/salihyesil59/Kagan-Bilge-embedding-1B-GGUF",
+   "max_ctx": 8192
+  },
+  {
+   "id": "Kagan-Bilge-embedding-1B-Q4_0",
+   "kind": "embed",
+   "name": "Kagan-Bilge-embedding-1B",
+   "quant": "Q4_0",
+   "note": "Daha küçük; arama kalitesi biraz düşer.",
+   "file": "Kagan-Bilge-embedding-1B-Q4_0.gguf",
+   "size": 795156128,
+   "sha256": "6a4b28d0830b63f77cc453b737b184c6a76b8f18af2a795a9e8cb76b12ac019a",
+   "url": "https://huggingface.co/salihyesil59/Kagan-Bilge-embedding-1B-GGUF/resolve/7f5a6234376aa41b58bb0dff7143fb34df34121d/Kagan-Bilge-embedding-1B-Q4_0.gguf",
+   "page": "https://huggingface.co/salihyesil59/Kagan-Bilge-embedding-1B-GGUF",
+   "max_ctx": 8192
+  },
+  {
+   "id": "Kagan-Bilge-embedding-1B-BF16",
+   "kind": "embed",
+   "name": "Kagan-Bilge-embedding-1B",
+   "quant": "BF16",
+   "note": "Tam hassasiyet.",
+   "file": "Kagan-Bilge-embedding-1B-BF16.gguf",
+   "size": 2541860512,
+   "sha256": "0244c5e624ded5cdffc1bde4ee33ad4ca08c2e71b942cda6e2004423f5c387c7",
+   "url": "https://huggingface.co/salihyesil59/Kagan-Bilge-embedding-1B-GGUF/resolve/7f5a6234376aa41b58bb0dff7143fb34df34121d/Kagan-Bilge-embedding-1B-BF16.gguf",
+   "page": "https://huggingface.co/salihyesil59/Kagan-Bilge-embedding-1B-GGUF",
+   "max_ctx": 8192
+  }
+ ],
+ "runtime": {
+  "tag": "b13435",
+  "assets": [
+   {
+    "name": "cudart-llama-bin-win-cuda-12.4-x64.zip",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13435/cudart-llama-bin-win-cuda-12.4-x64.zip",
+    "size": 391443627,
+    "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"
+   },
+   {
+    "name": "cudart-llama-bin-win-cuda-13.5-x64.zip",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13435/cudart-llama-bin-win-cuda-13.5-x64.zip",
+    "size": 426314199,
+    "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"
+   },
+   {
+    "name": "llama-b13435-bin-win-cpu-x64.zip",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-win-cpu-x64.zip",
+    "size": 27614131,
+    "sha256": "370cb8d2d0c1735a5fb83eec6d4a6916f39566b9fbb864baee9f0d409b47189c"
+   },
+   {
+    "name": "llama-b13435-bin-win-cuda-12.4-x64.zip",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-win-cuda-12.4-x64.zip",
+    "size": 390527720,
+    "sha256": "e40bfae9707afcbc0fb2568e51aa475be055bee84f2c80c09da86b1fc11c59a5"
+   },
+   {
+    "name": "llama-b13435-bin-win-cuda-13.5-x64.zip",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-win-cuda-13.5-x64.zip",
+    "size": 230106910,
+    "sha256": "87fbc108d57e6aad439463efa6d1753702eae45fecbca133616247e5b6737dde"
+   },
+   {
+    "name": "llama-b13435-bin-win-rocm-10.0-x64.zip",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-win-rocm-10.0-x64.zip",
+    "size": 445734781,
+    "sha256": "2c557876f4d98ea36015d6e35efa86614afcc374032c5c0ae753240960735199"
+   },
+   {
+    "name": "llama-b13435-bin-win-vulkan-x64.zip",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-win-vulkan-x64.zip",
+    "size": 30929806,
+    "sha256": "3944d9c22ea564b768eff65086dd701686912b9d4c4f88306dff6fe9c35fffc4"
+   }
+  ]
+ }
+}

@@ -1,0 +1,274 @@
+"""Arayüzün kullandığı yerel HTTP API'si. Yalnızca 127.0.0.1'i dinler ve her istekte oturum çerezini ister: başka
+bir program ya da tarayıcıda açık bir web sayfası uygulamayı kullanamaz."""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import webbrowser
+from collections.abc import Callable
+from pathlib import Path
+
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
+from starlette.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+from bilge_kagan import __version__
+from bilge_kagan.engine import Busy, Engine
+from bilge_kagan.paths import UI, home
+
+COOKIE = "bilge_kagan"
+CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+    "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+MAX_UPLOAD = 2 * 1024**3
+
+
+class Guard:
+    """Host, çerez ve Origin denetimi. İlk açılıştaki /?token=… isteği çerezi kurar."""
+
+    def __init__(self, app, token: str):
+        self.app, self.token = app, token
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        request = Request(scope, receive)
+        host = request.headers.get("host", "").rsplit(":", 1)[0]
+        origin = request.headers.get("origin")
+        if host != "127.0.0.1" or (origin and origin != f"http://{request.headers['host']}"):
+            return await Response("yasak", 403)(scope, receive, send)
+        given = request.query_params.get("token")
+        if scope["path"] == "/" and given and secrets.compare_digest(given, self.token):
+            response = RedirectResponse("/", 303)
+            response.set_cookie(COOKIE, self.token, httponly=True, samesite="strict")
+            return await response(scope, receive, send)
+        if not secrets.compare_digest(request.cookies.get(COOKIE, ""), self.token):
+            return await Response("yasak", 403)(scope, receive, send)
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                message["headers"] += [
+                    (b"content-security-policy", CSP.encode()),
+                    (b"cache-control", b"no-store"),
+                    (b"x-content-type-options", b"nosniff"),
+                ]
+            await send(message)
+
+        return await self.app(scope, receive, send_with_headers)
+
+
+class Dialogs:
+    """Windows'un dosya ve klasör seçme pencereleri; app.py pencere açılınca doldurur."""
+
+    def __init__(self) -> None:
+        self.file: Callable[[tuple[str, ...], bool], list[str]] = lambda types, many: []
+        self.folder: Callable[[], str] = lambda: ""
+
+
+def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
+    dialogs = dialogs or Dialogs()
+
+    def action(fn: Callable) -> Callable:
+        """İş parçacığında çalışan bir işlem: fn(gövde, istek). ValueError ve Busy kullanıcıya 400 olarak döner."""
+
+        async def endpoint(request: Request) -> Response:
+            raw = await request.body()
+            try:
+                body = json.loads(raw) if raw else {}
+                return JSONResponse(await run_in_threadpool(fn, body, request) or {})
+            except (ValueError, Busy, FileNotFoundError) as e:
+                return JSONResponse({"error": str(e)}, 400)
+            except KeyError as e:
+                return JSONResponse({"error": f"bulunamadı: {e}"}, 404)
+
+        return endpoint
+
+    # -- durum ve ayarlar ----------------------------------------------------
+
+    def state(body, request):
+        return {**engine.state(), "version": __version__}
+
+    def settings(body, request):
+        engine.update_settings(body)
+
+    def preview(body, request):
+        return engine.preview(body)
+
+    def setup(body, request):
+        if request.method == "GET":
+            return engine.setup_plan()
+        engine.setup()
+
+    def choose_folder(body, request):
+        """Model ya da kütüphane klasörünü değiştirir."""
+        key = body["key"]
+        if key not in ("models_dir", "library_dir"):
+            raise ValueError("geçersiz klasör")
+        if folder := dialogs.folder():
+            engine.update_settings({key: folder})
+
+    def restart(body, request):
+        engine.close_servers()
+        engine.load()
+
+    def open_logs(body, request):
+        os.startfile(home() / "logs")
+
+    # -- modeller ve llama.cpp -----------------------------------------------
+
+    def model(body, request):
+        model_id, what = request.path_params["id"], request.path_params["action"]
+        if what == "download":
+            engine.models.download(model_id)
+        elif what == "pause":
+            engine.jobs.pause(f"model:{model_id}")
+        elif what == "delete":
+            cfg = engine.config()
+            if model_id in (cfg["chat_model"], cfg["embed_model"]) and engine.models.get(model_id)["installed"]:
+                raise ValueError("Bu model kullanılıyor. Önce başka bir model seçin.")
+            engine.models.delete(model_id)
+        elif what == "use":
+            kind = engine.models.get(model_id)["kind"]
+            engine.update_settings({"chat_model" if kind == "chat" else "embed_model": model_id})
+
+    def add_local(body, request):
+        for path in dialogs.file(("GGUF (*.gguf)",), False):
+            return engine.models.add_local(path)
+
+    def runtime(body, request):
+        what = request.path_params["action"]
+        if what == "pause":
+            engine.jobs.pause("runtime")
+        elif what == "rollback":
+            engine.rollback()
+        else:
+            engine.install_runtime(latest=what == "update")
+
+    # -- kütüphane -----------------------------------------------------------
+
+    def library_open(body, request):
+        folder = engine.settings.library_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        os.startfile(folder)
+
+    def library_add(body, request):
+        types = ("Belgeler (*.pdf;*.docx;*.md;*.txt)",)
+        return {"added": engine.library.add_files([Path(p) for p in dialogs.file(types, True)])}
+
+    async def library_upload(request: Request) -> Response:
+        """Sürüklenip bırakılan dosya: gövde dosyanın kendisidir."""
+        try:
+            with engine.library.receive(request.query_params.get("name", "")) as f:
+                size = 0
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > MAX_UPLOAD:
+                        raise ValueError("Dosya çok büyük.")
+                    f.write(chunk)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, 400)
+        engine.library.wake()
+        return JSONResponse({})
+
+    def passage(body, request):
+        return engine.library.passage(int(request.path_params["chunk"]))
+
+    def open_source(body, request):
+        """Kaynağı varsayılan programda açar: kütüphanedeki dosya ya da web adresi."""
+        if "chunk" in body:
+            os.startfile(engine.library.file_of(int(body["chunk"])))
+        elif str(body.get("url", "")).startswith(("http://", "https://")):
+            webbrowser.open(body["url"])
+        else:
+            raise ValueError("açılamadı")
+
+    # -- sohbet --------------------------------------------------------------
+
+    def chats(body, request):
+        return {"chats": engine.store.chats()}
+
+    def chat(body, request):
+        chat_id = int(request.path_params["id"])
+        if request.method == "DELETE":
+            return engine.store.delete(chat_id)
+        if request.method == "PATCH":
+            return engine.store.rename(chat_id, str(body["title"]))
+        messages = engine.store.messages(chat_id)
+        for m in messages:
+            m["data"].pop("trace", None)
+        return {"messages": messages}
+
+    def stop(body, request):
+        engine.stop_answer()
+
+    def update(body, request):
+        what = request.path_params["action"]
+        if what == "check":
+            engine.updates.check()
+        elif what == "install":
+            engine.updates.install()
+        elif what == "pause":
+            engine.jobs.pause("app-update")
+
+    def wake(body, request):
+        engine.wake()
+
+    async def ask(request: Request) -> Response:
+        body = await request.json()
+
+        def events():
+            chat_id, text = body.get("chat"), str(body.get("text") or "").strip()
+            try:
+                if body.get("again"):
+                    text = engine.store.drop_last_answer(int(chat_id)) or ""
+                if not text:
+                    raise Busy("Boş mesaj gönderilemez.")
+                chat_id = int(chat_id) if chat_id else engine.store.create(text)
+                yield {"type": "chat", "id": chat_id}
+                yield from engine.answer(chat_id, text)
+            except Busy as e:
+                yield {"type": "busy", "text": str(e)}
+
+        lines = (json.dumps(e, ensure_ascii=False) + "\n" for e in events())
+        return StreamingResponse(lines, media_type="application/x-ndjson")
+
+    async def index(request: Request) -> Response:
+        return Response((UI / "index.html").read_text(encoding="utf-8"), media_type="text/html")
+
+    def post(path: str, fn: Callable) -> Route:
+        return Route(path, action(fn), methods=["POST"])
+
+    app = Starlette(
+        routes=[
+            Route("/", index),
+            Route("/api/state", action(state)),
+            post("/api/settings", settings),
+            post("/api/preview", preview),
+            Route("/api/setup", action(setup), methods=["GET", "POST"]),
+            post("/api/folder", choose_folder),
+            post("/api/restart", restart),
+            post("/api/logs", open_logs),
+            post("/api/models/add", add_local),
+            post("/api/models/{id}/{action}", model),
+            post("/api/runtime/{action}", runtime),
+            post("/api/update/{action}", update),
+            post("/api/library/open", library_open),
+            post("/api/library/add", library_add),
+            Route("/api/library/upload", library_upload, methods=["POST"]),
+            Route("/api/passage/{chunk:int}", action(passage)),
+            post("/api/open", open_source),
+            Route("/api/chats", action(chats)),
+            Route("/api/chats/{id:int}", action(chat), methods=["GET", "PATCH", "DELETE"]),
+            Route("/api/ask", ask, methods=["POST"]),
+            post("/api/stop", stop),
+            post("/api/wake", wake),
+            Mount("/ui", StaticFiles(directory=UI)),
+        ]
+    )
+    return Guard(app, token)

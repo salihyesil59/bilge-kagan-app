@@ -1,0 +1,196 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+
+import fake_llama
+import pytest
+from starlette.testclient import TestClient
+
+from bilge_kagan import api, hardware, llama, webtools
+from bilge_kagan import engine as engine_module
+from bilge_kagan.engine import Engine
+from bilge_kagan.library import LibraryService
+
+TEXT = "Entropi bir sistemin düzensizliğinin ölçüsüdür. Yalıtılmış sistemde entropi azalmaz."
+
+
+def wait(condition, seconds=15):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if condition():
+            return
+        time.sleep(0.05)
+    raise AssertionError("beklenen durum oluşmadı")
+
+
+@pytest.fixture
+def engine(home, tmp_path, monkeypatch):
+    fake_llama.install(monkeypatch.setattr)
+    fake_llama.prepare(home, tmp_path / "library")
+    (tmp_path / "library" / "fizik.md").write_text(TEXT, encoding="utf-8")
+    e = Engine()
+    e.load()
+    yield e
+    e.close()
+    if e.library.lib:
+        e.library._thread.join(5)
+        e.library.lib.conn.close()
+
+
+@pytest.fixture
+def client(engine):
+    c = TestClient(api.create(engine, "anahtar"), base_url="http://127.0.0.1")
+    assert c.get("/?token=anahtar").status_code == 200
+    wait(lambda: engine.chat.state == "ready" and engine.library.status()["embedded"] == 1)
+    return c
+
+
+def ask(client, **body):
+    r = client.post("/api/ask", json=body)
+    return [json.loads(line) for line in r.text.splitlines()]
+
+
+def test_requests_without_the_session_are_refused(engine):
+    app = api.create(engine, "anahtar")
+    assert TestClient(app, base_url="http://127.0.0.1").get("/api/state").status_code == 403
+    assert TestClient(app, base_url="http://127.0.0.1").get("/?token=yanlis").status_code == 403
+    good = TestClient(app, base_url="http://127.0.0.1", cookies={api.COOKIE: "anahtar"})
+    assert good.get("/api/state").status_code == 200
+    assert good.get("/api/state", headers={"host": "evil.example"}).status_code == 403
+    assert good.post("/api/stop", headers={"origin": "http://evil.example"}).status_code == 403
+
+
+def test_question_is_answered_from_the_library(client, engine):
+    events = ask(client, text="Entropi sistemin düzensizliğinin ölçüsüdür")
+    chat_id = events[0]["id"]
+    result = next(e for e in events if e["type"] == "tool_result")
+    assert result["sources"][0]["path"] == "fizik.md"
+    assert events[-1]["type"] == "done"
+    messages = client.get(f"/api/chats/{chat_id}").json()["messages"]
+    assert [m["role"] for m in messages] == ["user", "assistant"]
+    assert messages[1]["data"]["steps"][0]["name"] == "search_library" and "trace" not in messages[1]["data"]
+    assert TEXT in client.get(f"/api/passage/{result['sources'][0]['chunk']}").json()["text"]
+
+    ask(client, chat=chat_id, again=True)
+    assert len(client.get(f"/api/chats/{chat_id}").json()["messages"]) == 2
+    client.patch(f"/api/chats/{chat_id}", json={"title": "Yeni ad"})
+    assert client.get("/api/chats").json()["chats"][0]["title"] == "Yeni ad"
+    client.delete(f"/api/chats/{chat_id}")
+    assert client.get("/api/chats").json()["chats"] == []
+
+
+def test_error_while_answering_is_kept_in_the_chat(client, engine, monkeypatch):
+    def broken(*args, **kwargs):
+        raise ConnectionError
+
+    monkeypatch.setattr(engine.chat, "post", broken)
+    events = ask(client, text="selam")
+    assert events[-1]["type"] == "error" and "bağlantı kesildi" in events[-1]["text"]
+    assert not engine._answering.locked() and not engine.library.hold.is_set()
+
+
+def test_settings(client, engine):
+    assert client.post("/api/settings", json={"ctx": 1}).status_code == 400
+    assert client.post("/api/preview", json={"ctx": 16384}).json()["ctx"] == 16384
+    assert engine.settings["ctx"] == "auto"
+    before = engine.chat.port
+    client.post("/api/settings", json={"temperature": 0.5})
+    time.sleep(0.3)
+    assert engine.chat.port == before  # örnekleme ayarı modeli yeniden açmaz
+    client.post("/api/settings", json={"ctx": 16384})
+    wait(lambda: engine.chat.state == "ready" and engine.ctx == 16384)
+    assert engine.chat.port != before
+
+
+def test_model_in_use_cannot_be_deleted(client, engine):
+    used = engine.config()["chat_model"]
+    assert client.post(f"/api/models/{used}/delete").status_code == 400
+    assert client.post("/api/models/yok/delete").status_code == 404
+
+
+def test_upload(client, engine, tmp_path):
+    folder = tmp_path / "library"
+    assert client.post("/api/library/upload?name=a.exe", content=b"x").status_code == 400
+    for _ in range(2):
+        assert client.post("/api/library/upload?name=../../not.txt", content=b"kuantum").status_code == 200
+    assert sorted(p.name for p in folder.glob("*.*") if p.is_file()) == ["fizik.md", "not (2).txt", "not.txt"]
+    wait(lambda: engine.library.status()["files"] == 3)
+
+
+def test_missing_server_file_is_reported(engine, home):
+    wait(lambda: engine.chat.state == "ready")
+    engine.runtime.command()[0].unlink()
+    engine.close_servers()
+    engine.load()
+    wait(lambda: engine.chat.state == "error")
+    assert "antivirüs" in engine.chat.error
+    assert engine.state()["runtime"]["active"]["ok"] is False
+
+
+def test_library_takes_over_an_index_without_vectors(tmp_path, monkeypatch):
+    """local-library komut satırının oluşturduğu indeks ("default" modeli, vektör yok) anlamsal aramaya hazırlanır."""
+    fake_llama.install(monkeypatch.setattr)
+    folder = tmp_path / "library"
+    (folder / "a.txt").write_text(TEXT, encoding="utf-8")
+    (folder / "bozuk.pdf").write_bytes(b"pdf degil")
+    service = LibraryService(folder)
+    service.start()
+    wait(lambda: service.status()["files"] == 1 and service.status()["failed"] == ["bozuk.pdf"])
+    db = folder / ".local-library" / "library.sqlite"
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('embedding_model', 'default')")
+    conn.close()
+    assert service.search("entropi sistem", 3)[0]["score"] is None
+    server = llama.Server("embed")
+    server.start(None, {}, [])
+    service.connect(server.url, server.key, "Kagan-Bilge-embedding-1B")
+    wait(lambda: service.status()["embedded"] == 1)
+    hit = service.search(TEXT, 3)[0]
+    assert hit["score"] > 0.9 and hit["path"] == "a.txt"
+    service.close()
+    service._thread.join(5)
+    service.lib.conn.close()
+    server.stop()
+
+
+def test_keyword_relevance_without_vectors():
+    h = {"score": None, "text": "Yalıtılmış sistemin entropisi azalmaz."}
+    assert LibraryService.relevant("entropinin sistemdeki yeri nedir", {**h, "text": h["text"] + " yeri"}, 0.4)
+    assert not LibraryService.relevant("selam", h, 0.4)
+    assert not LibraryService.relevant("İstanbul'da bugün hava nasıl", h, 0.4)
+
+
+def test_web_results_are_parsed(monkeypatch):
+    blocks = "1. Başlık\n   https://a.example/x\n   özet bir\n\n2. İki\n   https://b.example/\n   "
+    monkeypatch.setattr(webtools.web, "search", lambda q, n: blocks)
+    assert webtools.search("x", 5) == [
+        {"title": "Başlık", "url": "https://a.example/x", "text": "özet bir"},
+        {"title": "İki", "url": "https://b.example/", "text": ""},
+    ]
+
+
+def test_large_library_is_embedded_on_the_gpu_while_the_chat_is_idle(home, tmp_path, monkeypatch):
+    for name, value in {"BULK_MIN": 5, "BULK_IDLE": 0, "BULK_CHECK": 0.05}.items():
+        monkeypatch.setattr(engine_module, name, value)
+    gpu = hardware.Hardware("x", 8, 32000, [hardware.Gpu("y", "amd", 8188)])
+    monkeypatch.setattr(hardware, "detect", lambda: gpu)
+    used, embed_args = [], llama.embed_args
+    monkeypatch.setattr(llama, "embed_args", lambda m, cfg: used.append(cfg["embed_device"]) or embed_args(m, cfg))
+    fake_llama.install(monkeypatch.setattr, delay=0.2)
+    fake_llama.prepare(home, tmp_path / "library")
+    for i in range(200):
+        (tmp_path / "library" / f"{i}.md").write_text(f"{TEXT} {i}", encoding="utf-8")
+    e = Engine()
+    e.settings.update({"backend": "vulkan"})
+    assert e.config()["embed_bulk"]
+    e.load()
+    wait(lambda: e.chat.state == "resting")
+    chat = e.store.create("selam")
+    assert list(e.answer(chat, "selam"))[-1]["type"] == "done"  # soru gelince sohbet modeli geri açılır
+    wait(lambda: e.library.status()["embedded"] == 200 and e.chat.state == "ready", 60)
+    assert "gpu" in used and used[-1] == "cpu"
+    e.close()
+    e.library._thread.join(5)
+    e.library.lib.conn.close()
