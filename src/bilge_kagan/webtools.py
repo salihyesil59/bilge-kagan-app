@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import http.cookiejar
 import ipaddress
 import math
 import re
@@ -152,11 +153,22 @@ def excerpt(text: str, question: str, limit: int) -> str:
     return "".join(out).strip()
 
 
+def rank(hits: list[dict], question: str) -> list[dict]:
+    """Arama sonuçları, sorudaki kelimeleri taşıyanlar önde. Az sonuçta geçen kelime ("Tekirdağ") hepsinde geçenden
+    ("konsolosluk") ağır basar; eşitlikte arama motorunun sırası korunur."""
+    wanted, found = _words(question), [_words(f"{h['title']}\n{h['text']}") for h in hits]
+    count = {w: sum(w in f for f in found) for w in wanted}
+    score = [sum(math.log(1 + len(hits) / count[w]) for w in wanted & f) for f in found]
+    return [hits[i] for i in sorted(range(len(hits)), key=lambda i: -score[i])]
+
+
 def fetch(url: str, max_chars: int) -> tuple[str, str]:
     """Sayfanın başlığı ve düz metni (en çok max_chars)."""
     check_public(url)
     headers = {"User-Agent": web.UA, "Accept-Language": "tr,en;q=0.7", "Accept-Encoding": "gzip"}
-    opener = urllib.request.build_opener(_Redirect)
+    # bazı siteler çerez almadan aynı adrese yönlendirip durur; çerezler bu istekle birlikte unutulur
+    cookies = urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
+    opener = urllib.request.build_opener(_Redirect, cookies)
     with opener.open(urllib.request.Request(url, headers=headers), timeout=web.TIMEOUT) as r:
         kind = r.headers.get_content_type()
         if not kind.startswith("text/") and kind not in ("application/xhtml+xml", "application/json"):

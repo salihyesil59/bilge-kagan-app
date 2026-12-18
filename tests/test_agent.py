@@ -5,6 +5,7 @@ import json
 import sqlite3
 import threading
 from datetime import date
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -310,6 +311,75 @@ def test_tool_error_is_given_to_the_model(monkeypatch):
     events, _, _ = run(server, "güncel fiyat", web_mode="on")
     assert server.bodies[0]["messages"][-1]["content"] == "Hata: arama reddedildi"
     assert next(e for e in events if e["type"] == "tool_result")["error"] is True
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Olur bir internetten bakar mısın Tekirdağ'da konsolosluk var mı diye", "Tekirdağ'da konsolosluk var mı"),
+        ("İnternette son iPhone fiyatına bak", "son iPhone fiyatına"),
+        ("internetten araştır: Van Gölü neden tuzlu?", "Van Gölü neden tuzlu?"),
+        ("Dolar kaç TL, web'den bakabilir misin?", "Dolar kaç TL?"),
+        ("Google'da çalışmak nasıl?", "Google'da çalışmak nasıl?"),
+        ("ara seçim ne zaman", "ara seçim ne zaman"),
+        ("İstanbul'da bugün hava nasıl?", "İstanbul'da bugün hava nasıl?"),
+        ("internetten bakar mısın", ""),
+    ],
+)
+def test_request_words_are_not_searched(text, expected):
+    assert A.web_query(text) == expected
+
+
+def test_page_about_the_question_is_read_first(monkeypatch):
+    """İlk sonuçlar aynı sitenin açılmayan sayfaları; cevap sıralamada geride kalan sayfada."""
+    pages = [
+        ("Konsolosluk İşlemleri", "https://k.example/", "Randevu bilgileri"),
+        ("Konsolosluk İşlemleri", "https://k.example/ara", "Çağrı merkezi"),
+        ("Konsolosluklar listesi", "https://liste.example/", "İstanbul 77 konsolosluğa ev sahipliği yapar"),
+        ("Tekirdağ Konsolosluklar", "https://t.example/1", "Rehber"),
+        ("Tekirdağ Merkez Konsolosluklar", "https://t.example/2", "Rehber"),
+    ]
+    opened = []
+
+    def fetch(url, n):
+        opened.append(url)
+        if len(opened) < 3:
+            raise webtools.WebError("HTTP 302")
+        return "Liste", "metin"
+
+    monkeypatch.setattr(
+        webtools, "search", lambda q, n: [dict(zip(("title", "url", "text"), p, strict=True)) for p in pages]
+    )
+    monkeypatch.setattr(webtools, "fetch", fetch)
+    run(FakeServer({"content": "tamam"}), "internetten bakar mısın Tekirdağ'da konsolosluk var mı")
+    assert opened == ["https://t.example/1", "https://k.example/", "https://liste.example/"]
+
+
+def test_site_that_redirects_until_it_gets_its_cookie_is_read(monkeypatch):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            ready = "izin=1" in (self.headers.get("Cookie") or "")
+            self.send_response(200 if ready else 302)
+            if ready:
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+            else:
+                self.send_header("Set-Cookie", "izin=1")
+                self.send_header("Location", self.path)
+            self.end_headers()
+            if ready:
+                self.wfile.write(b"<title>Sayfa</title><p>Okundu</p>")
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(webtools, "check_public", lambda url: None)
+    try:
+        assert "Okundu" in webtools.fetch(f"http://127.0.0.1:{server.server_port}/", 1000)[1]
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_web_fetch_opens_only_known_addresses(web):

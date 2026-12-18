@@ -10,6 +10,7 @@ import json
 import re
 import threading
 import urllib.error
+import urllib.parse
 from collections.abc import Callable, Iterator
 from datetime import date
 from typing import Any
@@ -20,6 +21,7 @@ MAX_ROUNDS = 6  # son turda araçlar kapatılır, model cevap vermek zorunda kal
 MAX_CALLS = 4  # bir turda çalıştırılan en çok araç çağrısı
 LIBRARY_HITS = 6
 WEB_HITS = 6
+WEB_TRIES = 3  # uygulamanın başlattığı aramada, biri açılana kadar denenen en çok sayfa
 SOURCE_TEMPERATURE = 0.3  # kaynaklara dayanan cevapta en yüksek sıcaklık
 PAGE = 3000  # okunan sayfadan modele verilen karakter
 PAGE_READ = 100_000  # bu karakterler içinden seçilir
@@ -164,6 +166,35 @@ def search_query(text: str, turns: list[list[dict]]) -> str:
     return next((t for t in earlier if t), "")
 
 
+# "Olur, bir internetten bakar mısın … diye": isteğin kendisi; arama motoruna gönderilmez
+_LOOK = r"(bak|ara|araştır|bul|kontrol et|söyle)"
+_PLEASE = rf"((bir|bi|biraz)\s+)?{_LOOK}\w*\s+m[ıi]s[ıi]n([ıi]z)?"
+_MEDIUM = r"((bir|bi)\s+)?\b(internet|web|google)'?(de|da|te|ta|den|dan|ten|tan)\b"
+REQUEST = re.compile(
+    rf"({_MEDIUM}\s+)?\b({_PLEASE}|(bir|bi)\s+{_LOOK})\b|{_MEDIUM}\s+{_LOOK}\b"
+    rf"|\b(diye\s+)?((bir|bi)\s+)?{_LOOK}\s*[.!?]*$"
+)
+OPENING = re.compile(r"^\W*((olur|evet|tamam|peki|hadi|haydi|lütfen)\b\W*)+")
+ENDING = re.compile(r"(\bdiye|\blütfen|[\s,;.!])+$")
+
+
+def web_query(text: str) -> str:
+    """Mesajdan arama motoruna gidecek sorgu: "internetten bakar mısın" gibi istek sözleri çıkarılır."""
+    low = lower_tr(text)
+    if len(low) != len(text) or not REQUEST.search(low):
+        return text
+
+    def drop(pattern: str | re.Pattern) -> None:
+        nonlocal text, low
+        for m in reversed(list(re.finditer(pattern, low))):
+            text, low = (f"{s[: m.start()]} {s[m.end() :]}" for s in (text, low))
+
+    for pattern in (REQUEST, _MEDIUM, OPENING, ENDING):
+        drop(pattern)
+    text = re.sub(r"[\s,;:]+\?", "?", " ".join(text.split())).strip(" ,;:")
+    return text if re.search(r"\w", text) else ""
+
+
 def is_chatter(text: str) -> bool:
     """Selamlaşma, hâl hatır, teşekkür: otomatik modda kütüphanede aranmaz."""
     rest, found = CHATTER.subn("", lower_tr(text))
@@ -216,6 +247,7 @@ class Agent:
     def __init__(self, server, library, settings, ctx: int):
         self.server, self.library, self.settings, self.ctx = server, library, settings, ctx
         self._counts: dict[str, int] = {}
+        self._web_hits: list[dict] = []  # son web aramasının sonuçları
 
     # -- bağlam --------------------------------------------------------------
 
@@ -311,7 +343,8 @@ class Agent:
                     return "Bu numarada bir kütüphane kaynağı yok. Önce search_library ile arayın.", []
                 return self.library.read(source["chunk"])[:limit], [source["n"]]
             if name == "web_search":
-                return self._web_result(webtools.search(query, WEB_HITS), sources)
+                self._web_hits = webtools.search(query, WEB_HITS)
+                return self._web_result(self._web_hits, sources)
             if name == "web_fetch":
                 source = self._by_number(target, sources, "web")
                 # yalnızca aramada çıkan ya da kullanıcının yazdığı adresler: model adres uyduramaz ve bir sayfaya
@@ -440,7 +473,8 @@ class Agent:
                 elif numbers:
                     text += (
                         f"\n\n(Soru: {user_text[:300]}\nYalnızca bunu kendi cümlenle cevapla, metni kopyalama; sayı ve tarihleri doğru "
-                        f"aktar. Kaynağı köşeli ayraçla yaz, ör. [{numbers[0]}].)"
+                        "aktar. Başka bir yer, kişi ya da konu hakkındaki bilgiyi sorulana aitmiş gibi yazma; sorulan "
+                        f"yukarıda yoksa bulamadığını söyle. Kaynağı köşeli ayraçla yaz, ör. [{numbers[0]}].)"
                     )
                 current.append({"role": "tool", "tool_call_id": i, "content": text})
                 yield {"type": "tool_result", "id": i, "sources": numbers, "error": text.startswith("Hata:")}
@@ -482,17 +516,23 @@ class Agent:
             if found:
                 calls = [("web_fetch", {"source": found[0]})]
             else:
+                query = web_query(query) or topic(query) or query
                 calls = [("web_search", {"query": query})]
-            before = {s["n"] for s in sources}
+            self._web_hits = []
             yield from execute(calls, "Bunun için internete bakmalıyım.", "", run_call)
-            # arama özetlerinde çoğu zaman istenen değer (sıcaklık, fiyat) yoktur: ilk açılan sayfa da okunur
-            results = [s for s in sources if s["type"] == "web" and s["n"] not in before]
-            if found or not needs_web(user_text):
-                results = []
-            for source in results[:2]:
-                if stop.is_set():
+            # arama özetlerinde çoğu zaman istenen değer (sıcaklık, fiyat) yoktur: soruya en uygun sayfa da
+            # okunur, açılmazsa başka bir sitedeki sıradaki denenir
+            numbers = {s["key"]: s["n"] for s in sources}
+            results = webtools.rank(self._web_hits, query) if needs_web(user_text) else []
+            tried: set[str] = set()
+            for page in results:
+                host = urllib.parse.urlsplit(page["url"]).hostname or ""
+                if stop.is_set() or len(tried) == WEB_TRIES:
                     break
-                args = {"source": str(source["n"])}
+                if host in tried:
+                    continue
+                tried.add(host)
+                args = {"source": str(numbers[page["url"]])}
                 yield from execute([("web_fetch", args)], "Bu sayfayı okumalıyım.", "", run_call)
                 if not current[-1]["content"].startswith("Hata:"):
                     break
