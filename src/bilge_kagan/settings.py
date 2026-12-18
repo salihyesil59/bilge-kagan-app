@@ -38,6 +38,7 @@ DEFAULTS: dict = {
     "web_mode": "auto",
     "check_updates": "on",  # açılışta uygulamanın yeni sürümüne bak: on | off
     "local_models": [],  # [{"id", "path", "name"}]
+    "model_files": {},  # katalog modelinin bilgisayarda bulunan, özeti doğrulanmış dosyası: {id: yol}
 }
 
 CHOICES = {

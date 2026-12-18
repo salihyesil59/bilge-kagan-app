@@ -154,7 +154,7 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
 
     def add_local(body, request):
         for path in dialogs.file(("GGUF (*.gguf)",), False):
-            return engine.models.add_local(path)
+            engine.choose_model(path, body.get("kind", ""))
 
     def runtime(body, request):
         what = request.path_params["action"]

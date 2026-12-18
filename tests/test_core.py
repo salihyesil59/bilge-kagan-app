@@ -204,3 +204,51 @@ def test_catalog_json_is_complete():
 
 def test_development_home_never_opens_the_users_library(home):
     assert Settings().library_dir() == home / "local-library"
+
+
+def hub_model(tmp_path, monkeypatch, content: bytes = b"GGUF" + BODY):
+    """Katalogdaki ilk sohbet modelini küçük bir dosyayla değiştirir ve onu sahte Hugging Face klasörüne koyar."""
+    m = {**catalog()["models"][0], "size": len(content), "sha256": hashlib.sha256(b"GGUF" + BODY).hexdigest()}
+    monkeypatch.setattr("bilge_kagan.models.catalog", lambda: {**catalog(), "models": [m, *catalog()["models"][1:]]})
+    path = tmp_path / "hub" / "models--a--b" / "snapshots" / "abc" / m["file"]
+    path.parent.mkdir(parents=True)
+    path.write_bytes(content)
+    return m["id"], path
+
+
+def test_model_in_the_hugging_face_cache_is_used_in_place(tmp_path, monkeypatch):
+    model_id, path = hub_model(tmp_path, monkeypatch)
+    models = Models(Settings(), Jobs())
+    assert models.all()[0]["found"] == str(path) and not models.all()[0]["installed"]
+    assert run(models.download(model_id)).state == "done"
+    m = Models(Settings(), Jobs()).get(model_id)  # yeniden açılınca da hatırlanır
+    assert m["installed"] and m["external"] and m["path"] == str(path)
+    assert not list(Settings().models_dir().iterdir())  # kopyalanmaz
+    models.delete(model_id)
+    assert path.is_file() and not models.get(model_id)["installed"] and models.all()[0]["found"]
+    run(models.download(model_id))
+    path.unlink()
+    assert not models.get(model_id)["installed"]
+
+
+def test_different_file_with_the_same_name_and_size_is_refused(tmp_path, monkeypatch):
+    model_id, path = hub_model(tmp_path, monkeypatch, b"GGUF" + bytes(len(BODY)))
+    models = Models(Settings(), Jobs())
+    job = run(models.download(model_id))
+    assert job.state == "error" and "farklı" in job.error
+    assert path.is_file() and not models.found and not models.get(model_id)["installed"]
+
+
+def test_chosen_file_is_recognised_as_a_catalog_model(tmp_path, monkeypatch):
+    model_id, path = hub_model(tmp_path, monkeypatch)
+    moved = path.rename(tmp_path / "baska ad.gguf")
+    models = Models(Settings(), Jobs())
+    assert not models.found
+    with pytest.raises(ValueError, match="arama modeli"):
+        models.choose(str(moved), "embed")
+    assert models.choose(str(moved), "chat") == model_id and models.found[model_id] == moved
+    assert run(models.download(model_id)).state == "done"
+    assert models.get(model_id)["path"] == str(moved)
+    other = tmp_path / "baska model.gguf"
+    other.write_bytes(b"GGUF1234")
+    assert models.choose(str(other)).startswith("yerel-")

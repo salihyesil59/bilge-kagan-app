@@ -77,10 +77,23 @@ class Engine:
 
     def setup_plan(self) -> dict:
         """İlk açılışta kurulacaklar ve indirilecek toplam boyut."""
+        self.models.find()
         cfg = self.config()
         wanted = [self.models.get(cfg["chat_model"]), self.models.get(cfg["embed_model"])]
         runtime = 0 if self._runtime_ok(cfg) else self.runtime.download_size(cfg["backend"])
-        return {"size": runtime + sum(m["size"] for m in wanted if not m["installed"])}
+        return {
+            "size": runtime + sum(m["size"] for m in wanted if not m["installed"] and m["id"] not in self.models.found)
+        }
+
+    def choose_model(self, path: str, kind: str = "") -> None:
+        """Bilgisayardan GGUF seçme. İlk açılışta seçilen dosya kullanılacak model olur; sonrasında listeye eklenir."""
+        model_id = self.models.choose(path, kind)
+        if not self.settings["setup_done"]:
+            key = "embed_model" if kind == "embed" else "chat_model"
+            if model_id != self.config()[key]:
+                self.settings.update({key: model_id})
+        elif not self.models.get(model_id)["installed"]:
+            self.models.download(model_id)
 
     def _runtime_ok(self, cfg: dict) -> bool:
         active = self.runtime.active()

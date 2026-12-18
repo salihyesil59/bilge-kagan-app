@@ -24,7 +24,8 @@ const modelName = (m) => [m.name, m.quant].filter(Boolean).join(" ");
 export function setupPage() {
   const S = T.setup;
   let plan = null;
-  const page = live(h("div.welcome"), (s) => [s.jobs, s.config, s.settings, plan, s.library.dir], (state) => {
+  const refresh = async () => { plan = await api("setup"); };
+  const page = live(h("div.welcome"), (s) => [s.jobs, s.config, s.settings, s.models, plan, s.library.dir], (state) => {
     const head = [h("span.rune", { lang: "otk" }, T.rune)];
     const { jobs, config, hardware } = state;
     if (jobs.length) {
@@ -42,18 +43,25 @@ export function setupPage() {
     const chat = model(state, config.chat_model);
     const embed = model(state, config.embed_model);
     const row = (a, ...b) => [h("dt", a), h("dd", ...b)];
+    const choice = (m, kind) => [modelName(m), " ",
+      (m.found || m.external) && h("span.tag.on", S.found), " ",
+      h("button.link", { onclick: act(async () => { await api("models/add", { kind }); await refresh(); }) }, S.pick), " ",
+      state.settings[kind + "_model"] !== "auto" && h("button.link", { onclick: act(async () => {
+        await api("settings", { [kind + "_model"]: "auto" });
+        await refresh();
+      }) }, S.suggested)];
     return [head, h("h1", T.app), h("p", S.lead),
       h("dl",
         row(S.gpu, hardware.gpu ? `${hardware.gpu.name}, ${Math.round(hardware.gpu.vram / 1024)} GB` : S.noGpu),
         row(S.ram, `${Math.round(hardware.ram / 1024)} GB`),
-        row(S.model, modelName(chat)), row(S.embed, modelName(embed)),
+        row(S.model, choice(chat, "chat")), row(S.embed, choice(embed, "embed")),
         row(S.size, plan ? gb(plan.size) : "…"),
         row(S.folder, state.library.dir + " ", h("button.link", { onclick: act(() => api("folder", { key: "library_dir" })) }, S.change))),
       h("p.small.muted", S.privacy),
       h("button.btn.primary.big", { onclick: act(() => api("setup", {})) }, S.start),
       h("p.small.muted", { style: "margin-top:20px" }, T.abt.built + " — ", h("button.link", { onclick: () => openUrl("https://bilge.gov.tr/license") }, "bilge.gov.tr/license"))];
   });
-  api("setup").then((p) => (plan = p), (e) => toast(e.message));
+  refresh().catch((e) => toast(e.message));
   return page;
 }
 
@@ -121,19 +129,20 @@ export function modelsPage() {
       const running = j?.state === "running";
       const buttons = [];
       if (running) buttons.push(h("button.btn", { onclick: call(m, "pause") }, M.pause));
-      else if (!m.installed && !m.local) buttons.push(h("button.btn.primary", { onclick: call(m, "download") }, m.partial ? M.resume : M.download));
+      else if (!m.installed && !m.local) buttons.push(h("button.btn.primary", { onclick: call(m, "download") }, m.found ? M.useFound : m.partial ? M.resume : M.download));
       if (m.installed && !active) buttons.push(h("button.btn", { onclick: call(m, "use") }, M.use));
       if (m.installed || m.partial) buttons.push(h("button.btn", { onclick: act(() => api("show", { model: m.id })) }, T.show));
       if (!running && !active && (m.installed || m.partial || m.local)) {
         buttons.push(h("button.btn.danger", { onclick: act(async () => {
-          if (m.local || confirm(M.confirm(modelName(m)))) await api(`models/${m.id}/delete`, {});
-        }) }, M.remove));
+          if (m.local || m.external || confirm(M.confirm(modelName(m)))) await api(`models/${m.id}/delete`, {});
+        }) }, m.local || m.external ? M.forget : M.remove));
       }
       return h("div.card",
         h("div.row", h("div.grow",
           h("div.row", h("strong", modelName(m)), h("span.muted.small", gb(m.size)),
             active && h("span.tag.on", M.active), m.id === state.recommended && h("span.tag", M.recommended)),
           h("div.small.muted", m.local ? `${M.local}: ${m.path}` : m.note),
+          (m.found || m.external) && h("div.small.muted", { style: "overflow-wrap:anywhere" }, `${M.found}: ${m.found || m.path}`),
           m.local && !m.installed && h("div.small.error", M.missing)), buttons),
         j && (running || j.error) && progress(j));
     };

@@ -230,3 +230,22 @@ def test_model_tried_with_a_new_runtime_is_not_loaded_twice(client, engine, monk
     engine._check_runtime("b13435-cpu")
     engine._load()
     assert starts == ["chat"] and engine.ctx and engine.chat.state == "ready"
+
+
+def test_model_chosen_during_setup_becomes_the_one_to_use(home, tmp_path, monkeypatch):
+    fake_llama.install(monkeypatch.setattr)
+    fake_llama.prepare(home, tmp_path / "library", setup_done=False)
+    e = Engine()
+    path = tmp_path / "benim.gguf"
+    path.write_bytes(b"GGUF1234")
+    dialogs = api.Dialogs()
+    dialogs.file = lambda types, many: [str(path)]
+    c = TestClient(api.create(e, "anahtar", dialogs), base_url="http://127.0.0.1")
+    c.get("/?token=anahtar")
+    assert c.post("/api/models/add", json={"kind": "embed"}).status_code == 400
+    assert c.post("/api/models/add", json={"kind": "chat"}).status_code == 200
+    state = c.get("/api/state").json()
+    assert state["config"]["chat_model"].startswith("yerel-") and state["config"]["embed_model"]
+    assert c.post("/api/settings", json={"chat_model": "auto"}).status_code == 200
+    assert not c.get("/api/state").json()["config"]["chat_model"].startswith("yerel-")
+    e.close()
