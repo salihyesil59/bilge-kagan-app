@@ -5,6 +5,7 @@ import io
 import json
 import threading
 import zipfile
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -237,6 +238,91 @@ def test_different_file_with_the_same_name_and_size_is_refused(tmp_path, monkeyp
     job = run(models.download(model_id))
     assert job.state == "error" and "farklı" in job.error
     assert path.is_file() and not models.found and not models.get(model_id)["installed"]
+
+
+def test_updated_model_from_its_own_repo_is_used(tmp_path, monkeypatch):
+    """Model güncellenince boyutu ve özeti katalogdakinden ayrılır; kendi deposundan indiyse yine tanınır."""
+    model_id, path = hub_model(tmp_path, monkeypatch)
+    path.write_bytes(b"GGUF yeni" + BODY)
+    models = Models(Settings(), Jobs())
+    assert models.scan() == 0  # başka birinin deposu
+
+    new = tmp_path / "hub" / "models--salihyesil59--Kagan-Bilge-9B-GGUF" / "snapshots" / "yeni" / path.name
+    new.parent.mkdir(parents=True)
+    path.rename(new)
+    models.settings.update({"chat_model": models.add_local(str(new))["id"]})  # önceden elle eklenmiş
+    assert models.scan() == 1 and models.found[model_id] == new
+    assert run(models.download(model_id)).state == "done"
+    assert models.get(model_id)["path"] == str(new) and models.scan() == 0
+    assert models.settings["chat_model"] == model_id and not models.settings["local_models"]
+
+    moved = new.parent.parent / "daha yeni" / new.name
+    moved.parent.mkdir()
+    new.rename(moved)  # bir sonraki güncelleme: kayıtlı yol artık yok
+    assert not models.get(model_id)["installed"] and models.scan() == 1
+    assert models.choose(str(moved)) == model_id
+
+
+def publish(monkeypatch, content: bytes) -> list[str]:
+    """Hugging Face'teki sürümü değiştirir; indirilen adreslerin listesini döndürür."""
+    urls = []
+
+    def published(page):
+        files = [m["file"] for m in catalog()["models"] if m["page"] == page]
+        new = {"size": len(content), "sha256": hashlib.sha256(content).hexdigest(), "url": "yeni"}
+        return {files[0]: new}
+
+    def fetch(url, dest, sha256, size, stop, progress):
+        urls.append(url)
+        dest.write_bytes(content)
+        return dest
+
+    monkeypatch.setattr("bilge_kagan.models.published", published)
+    monkeypatch.setattr("bilge_kagan.models.fetch", fetch)
+    return urls
+
+
+def test_installed_model_is_updated_from_hugging_face(tmp_path, monkeypatch):
+    model_id, path = hub_model(tmp_path, monkeypatch)
+    models = Models(Settings(), Jobs())
+    run(models.download(model_id))
+    with pytest.raises(ValueError, match="yeni sürümü yok"):
+        models.update(model_id, nullcontext)
+    new = b"GGUF yeni" + BODY
+    urls = publish(monkeypatch, new)
+    assert models.check() == 1 and models.outdated() == [model_id]
+    assert run(models.update(model_id, nullcontext)).state == "done"
+    m = Models(Settings(), Jobs()).get(model_id)  # yeniden açılınca da güncel görünür
+    own = Settings().models_dir() / path.name
+    assert urls == ["yeni"] and m["path"] == str(own) and own.read_bytes() == new
+    assert not m["outdated"] and not m["external"] and path.is_file()  # kullanıcının dosyasına dokunulmaz
+
+    publish(monkeypatch, b"GGUF daha" + BODY)  # boyutu aynı, içeriği farklı
+    assert models.check() == 1
+    models.delete(model_id)
+    assert not own.exists() and not models.outdated()
+
+
+def test_update_already_on_the_computer_is_not_downloaded(tmp_path, monkeypatch):
+    model_id, path = hub_model(tmp_path, monkeypatch)
+    own = Settings().models_dir() / path.name
+    own.write_bytes(path.read_bytes())  # sürüm kaydı olmayan eski kurulum
+    new = b"GGUF yeni" + BODY
+    path.write_bytes(new)
+    urls = publish(monkeypatch, new)
+    models = Models(Settings(), Jobs())
+    assert models.check() == 1
+    assert run(models.update(model_id, nullcontext)).state == "done"
+    assert not urls and not own.exists() and models.get(model_id)["path"] == str(path) and not models.outdated()
+
+
+def test_update_check_without_internet(monkeypatch):
+    def offline(page):
+        raise OSError
+
+    monkeypatch.setattr("bilge_kagan.models.published", offline)
+    with pytest.raises(ValueError, match="ulaşılamadı"):
+        Models(Settings(), Jobs()).check()
 
 
 def test_chosen_file_is_recognised_as_a_catalog_model(tmp_path, monkeypatch):

@@ -17,6 +17,7 @@ function live(root, pick, draw) {
 
 const job = (state, key) => state.jobs.find((j) => j.key === key);
 const model = (state, id) => state.models.find((m) => m.id === id);
+export const hasChatModel = (state) => state.models.some((m) => m.kind === "chat" && m.installed);
 const modelName = (m) => [m.name, m.quant].filter(Boolean).join(" ");
 
 // -- ilk açılış ------------------------------------------------------------------
@@ -25,6 +26,7 @@ export function setupPage() {
   const S = T.setup;
   let plan = null;
   const refresh = async () => { plan = await api("setup"); };
+  const skip = () => h("div.skip", h("button.btn", { onclick: act(() => api("setup/skip", {})) }, S.skip), h("p.small.muted", S.skipHelp));
   const page = live(h("div.welcome"), (s) => [s.jobs, s.config, s.settings, s.models, plan, s.library.dir], (state) => {
     const head = [h("span.rune", { lang: "otk" }, T.rune)];
     const { jobs, config, hardware } = state;
@@ -37,7 +39,7 @@ export function setupPage() {
         running
           ? h("button.btn", { onclick: act(() => Promise.all(jobs.map((j) => j.key === "runtime" ? api("runtime/pause", {}) : api(`models/${j.key.slice(6)}/pause`, {})))) }, S.pause)
           : stopped
-            ? h("button.btn.primary", { onclick: act(() => api("setup", {})) }, S.resume)
+            ? [h("button.btn.primary", { onclick: act(() => api("setup", {})) }, S.resume), skip()]
             : h("p.muted", S.almost)];
     }
     const chat = model(state, config.chat_model);
@@ -59,6 +61,7 @@ export function setupPage() {
         row(S.folder, state.library.dir + " ", h("button.link", { onclick: act(() => api("folder", { key: "library_dir" })) }, S.change))),
       h("p.small.muted", S.privacy),
       h("button.btn.primary.big", { onclick: act(() => api("setup", {})) }, S.start),
+      skip(),
       h("p.small.muted", { style: "margin-top:20px" }, T.abt.built + " — ", h("button.link", { onclick: () => openUrl("https://bilge.gov.tr/license") }, "bilge.gov.tr/license"))];
   });
   refresh().catch((e) => toast(e.message));
@@ -147,7 +150,7 @@ function remoteCard(app) {
         remote.key && h("button.link.small", { onclick: act(() => send("")) }, R.forget)),
     ];
   });
-  const root = h("details.card", { open: remote_on }, h("summary", h("strong", R.title)),
+  const root = h("details.card", { open: remote_on || !hasChatModel(app.state) }, h("summary", h("strong", R.title)),
     h("p.small.muted", R.lead),
     h("div.remote", h("label", { htmlFor: "remote_url" }, R.url), url, h("label", { htmlFor: "remote_key" }, R.key), key, h("span"), h("div", connect)),
     info.root);
@@ -171,6 +174,7 @@ export function modelsPage(app) {
       if (m.id === config.chat_model && m.installed && !unused) buttons.push(modelButton(app, state, server === "stopped" || server === "error" ? "button.btn.primary" : "button.btn"));
       if (running) buttons.push(h("button.btn", { onclick: call(m, "pause") }, M.pause));
       else if (!m.installed && !m.local) buttons.push(h("button.btn.primary", { onclick: call(m, "download") }, m.found ? M.useFound : m.partial ? M.resume : M.download));
+      if (m.outdated && !running) buttons.push(h("button.btn.primary", { title: m.external ? M.updateExternal : "", onclick: call(m, "update") }, M.update(gb(m.size))));
       if (m.installed && !active) buttons.push(h("button.btn", { onclick: call(m, "use") }, M.use));
       if (m.installed || m.partial) buttons.push(h("button.btn", { onclick: act(() => api("show", { model: m.id })) }, T.show));
       if (!running && !chosen && (m.installed || m.partial || m.local)) {
@@ -181,7 +185,7 @@ export function modelsPage(app) {
       return h("div.card" + (active ? ".active" : ""),
         h("div.row", h("div.grow",
           h("div.row", h("strong", modelName(m)), h("span.muted.small", gb(m.size)),
-            active && h("span.tag.on", server === "ready" ? M.loaded : M.active), m.id === state.recommended && h("span.tag", M.recommended)),
+            active && h("span.tag.on", server === "ready" ? M.loaded : M.active), m.id === state.recommended && h("span.tag", M.recommended), m.outdated && h("span.tag", M.outdated)),
           h("div.small.muted", m.local ? `${M.local}: ${m.path}` : m.note),
           (m.found || m.external) && h("div.small.muted", { style: "overflow-wrap:anywhere" }, `${M.found}: ${m.found || m.path}`),
           m.local && !m.installed && h("div.small.error", M.missing)), buttons),
@@ -190,7 +194,9 @@ export function modelsPage(app) {
     const of = (kind) => state.models.filter((m) => m.kind === kind).map(card);
     const pageOf = (kind) => h("button.link.small", { onclick: () => openUrl(state.models.find((m) => m.kind === kind).page) }, M.page);
     return [h("div.row", h("h2.grow", M.chat), pageOf("chat")), of("chat"),
-      h("div", h("button.btn", { onclick: act(() => api("models/add", {})) }, M.add)),
+      h("div.row", h("button.btn", { onclick: act(() => api("models/add", {})) }, M.add),
+        h("button.btn", { onclick: act(async () => toast(M.scanned((await api("models/scan", {})).found))) }, M.scan),
+        h("button.btn", { onclick: act(async () => toast(M.checked((await api("models/check", {})).updates))) }, M.check)),
       h("div.row", h("h2.grow", M.embed), pageOf("embed")), of("embed"),
       h("p.small.muted", { style: "margin-top:20px" }, `${M.folder}: ${state.models_dir} `,
         h("button.link", { onclick: act(() => api("folder", { key: "models_dir" })) }, T.setup.change))];
@@ -213,6 +219,7 @@ const CHOICES = {
   kv_type: ["auto", "f16", "q8_0", "q4_0"],
   flash_attn: ["auto", "on", "off"],
   check_updates: ["on", "off"],
+  model_updates: ["notify", "install", "off"],
 };
 const NUMBERS = {
   gpu_layers: [0, 999, 1], threads: [1, 256, 1], embed_threads: [1, 256, 1], temperature: [0, 2, 0.05],
@@ -296,7 +303,7 @@ export function settingsPage(app) {
     if (j?.state === "running") body.push(h("button.btn", { onclick: call("pause") }, T.setup.pause));
     else {
       body.push(h("div.row", { style: "margin-top:10px" },
-        (!active || !active.ok) && h("button.btn.primary", { onclick: call("install") }, S.repair),
+        (!active || !active.ok) && h("button.btn.primary", { onclick: call("install") }, active ? S.repair : S.install),
         active?.ok && active.backend !== wanted && h("button.btn.primary", { onclick: call("install") }, S.switchTo(names[wanted])),
         h("button.btn", { onclick: call("update") }, S.update),
         before && h("button.btn", { onclick: call("rollback") }, S.back(`${before.name} ${before.tag}`)),
@@ -334,7 +341,7 @@ export function settingsPage(app) {
         group(S.groups.embed, ["embed_threads"]))),
     sampling: h("div", group("", ["temperature", "top_p", "presence_penalty", "repeat_penalty", "max_tokens"])),
     llama: h("div", runtime.root),
-    app: h("div", version.root, group("", ["check_updates"])),
+    app: h("div", version.root, group("", ["check_updates", "model_updates"])),
   };
   // Kaydedilmemiş değişiklikler sekme değişince kaybolmaz: hepsi sayfada durur, biri görünür
   const tabButtons = Object.fromEntries(Object.keys(tabs).map((key) => [key, h("button", { onclick: () => open(key) }, S.tabs[key])]));

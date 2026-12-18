@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from bilge_kagan import hardware, llama, remote
@@ -126,6 +127,12 @@ class Engine:
 
         threading.Thread(target=finish, name="setup", daemon=True).start()
 
+    def skip_setup(self) -> None:
+        """Hiçbir şey indirmeden uygulamayı açar: dış sunucu kullanacaklar için. Eksikler sonra da kurulabilir."""
+        self.settings.library_dir().mkdir(parents=True, exist_ok=True)
+        self.settings.update({"setup_done": True})
+        self.load()
+
     def install_runtime(self, latest: bool) -> None:
         """Test edilmiş (onarım, backend değişimi) ya da en yeni llama.cpp'yi kurar ve dener."""
         active = self.runtime.active()
@@ -171,6 +178,42 @@ class Engine:
         self._active = time.monotonic()
         if self.ctx < cfg["ctx"]:
             self.notice = f"Bellek yetmediği için bağlam {cfg['ctx']} yerine {self.ctx} token ile açıldı."
+
+    def update_model(self, model_id: str) -> None:
+        """Modelin Hugging Face'teki yeni sürümünü kurar; model yüklüyse yeni dosyayla yeniden açar."""
+        job = self.models.update(model_id, self._idle)
+
+        def finish() -> None:
+            job.thread.join()
+            if not self._closed:
+                self.load()
+
+        threading.Thread(target=finish, name="model-finish", daemon=True).start()
+
+    @contextmanager
+    def _idle(self, model_id: str) -> Iterator[None]:
+        """Süren cevabı bekler ve dosyası değişecek modeli kapatır: Windows açık dosyayı değiştirtmez."""
+        with self._answering, self._loading:
+            cfg = self.config()
+            if model_id in (cfg["chat_model"], cfg["embed_model"]):
+                self.close_servers()
+            yield
+
+    def check_models(self) -> None:
+        """Açılışta, ayara göre: model güncellemelerine bakar, istenmişse kurar (arka planda)."""
+        wanted = self.settings["model_updates"]
+
+        def work() -> None:
+            try:
+                self.models.check()
+            except ValueError:  # internet yok; Modeller sayfasından yeniden denenebilir
+                return
+            if wanted == "install":
+                for model_id in self.models.outdated():
+                    self.update_model(model_id)
+
+        if wanted != "off":
+            threading.Thread(target=work, name="model-check", daemon=True).start()
 
     def rollback(self) -> None:
         self.runtime.activate(self.settings["runtime_previous"])

@@ -106,6 +106,9 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
             return engine.setup_plan()
         engine.setup()
 
+    def skip_setup(body, request):
+        engine.skip_setup()
+
     def choose_folder(body, request):
         """Model ya da kütüphane klasörünü değiştirir."""
         key = body["key"]
@@ -154,6 +157,8 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
         model_id, what = request.path_params["id"], request.path_params["action"]
         if what == "download":
             engine.models.download(model_id)
+        elif what == "update":
+            engine.update_model(model_id)
         elif what == "pause":
             engine.jobs.pause(f"model:{model_id}")
         elif what == "delete":
@@ -166,6 +171,12 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
             engine.update_settings(
                 {"chat_model": model_id, "remote_on": False} if kind == "chat" else {"embed_model": model_id}
             )
+
+    def scan(body, request):
+        return {"found": engine.models.scan()}
+
+    def check_models(body, request):
+        return {"updates": engine.models.check()}
 
     def add_local(body, request):
         for path in dialogs.file(("GGUF (*.gguf)",), False):
@@ -281,6 +292,7 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
             post("/api/settings", settings),
             post("/api/preview", preview),
             Route("/api/setup", action(setup), methods=["GET", "POST"]),
+            post("/api/setup/skip", skip_setup),
             post("/api/folder", choose_folder),
             post("/api/restart", restart),
             post("/api/load", load),
@@ -290,6 +302,8 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
             post("/api/logs", open_logs),
             post("/api/show", show),
             post("/api/models/add", add_local),
+            post("/api/models/scan", scan),
+            post("/api/models/check", check_models),
             post("/api/models/{id}/{action}", model),
             post("/api/runtime/{action}", runtime),
             post("/api/update/{action}", update),

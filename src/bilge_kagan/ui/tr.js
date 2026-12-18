@@ -18,6 +18,7 @@ export const T = {
 
   status: { ready: "Hazır", starting: "Yükleniyor…", stopped: "Yüklü değil", error: "Açılamadı", resting: "Belgeler hazırlanıyor", connecting: "Bağlanıyor…", offline: "Bağlı değil" },
   newVersion: (v) => `Yeni sürüm: ${v}`,
+  newModel: "Model güncellemesi var",
   restart: "Modeli yeniden başlat",
   load: "Yükle",
   loadHelp: "Sohbet ve arama modellerini belleğe yükler",
@@ -45,6 +46,8 @@ export const T = {
     privacy:
       "Belgeleriniz ve sohbetleriniz bilgisayarınızda kalır. Soru güncel bilgi gerektirdiğinde arama sorgusu DuckDuckGo'ya gönderilir; sorguyu sohbette görür, web aramasını istediğiniz an kapatabilirsiniz.",
     start: "Kur ve başla",
+    skip: "İndirmeden aç",
+    skipHelp: "LM Studio ya da Polystrata gibi kendi sunucunuzu kullanacaksanız hiçbir şey indirmeniz gerekmez. Modelleri sonra da kurabilirsiniz.",
     resume: "Sürdür",
     pause: "Duraklat",
     installing: "Kuruluyor",
@@ -128,6 +131,13 @@ export const T = {
     forget: "Listeden çıkar",
     confirm: (n) => `${n} silinsin mi? Yeniden kullanmak için tekrar indirmeniz gerekir.`,
     add: "Bilgisayardan GGUF ekle",
+    scan: "Bilgisayardaki modelleri kontrol et",
+    scanned: (n) => (n ? `${n} model bulundu. "Bilgisayardakini kullan" ile seçebilirsiniz.` : "Hugging Face klasöründe yeni bir Kagan-Bilge modeli bulunamadı."),
+    check: "Güncellemeleri denetle",
+    checked: (n) => (n ? `${n} modelin yeni sürümü var.` : "Kurulu modelleriniz güncel."),
+    outdated: "Yeni sürüm var",
+    update: (size) => `Güncelle (${size})`,
+    updateExternal: "Yeni sürüm uygulamanın model klasörüne iner; bu dosya yerinde kalır.",
     local: "Yerel dosya",
     missing: "Dosya yerinde değil",
     folder: "Model klasörü",
@@ -163,6 +173,7 @@ export const T = {
     groups: { chat: "Sohbet modeli", embed: "Arama modeli" },
     fields: {
       check_updates: ["Açılışta yeni sürüme bak", "GitHub'a sorulur; belgeleriniz ve sohbetleriniz gönderilmez."],
+      model_updates: ["Model güncellemeleri", "Açılışta Hugging Face'e sorulur; belgeleriniz ve sohbetleriniz gönderilmez. Yeni sürüm, modelin tamamının yeniden indirilmesi demektir."],
       ctx: ["Bağlam boyutu", "Modelin aynı anda görebildiği metin (token). Büyüdükçe daha çok bellek ister."],
       embed_device: ["Arama modeli nerede çalışsın?", "İşlemci, ekran kartı belleğini sohbet modeline bırakır."],
       backend: ["Donanım hızlandırma", "NVIDIA için CUDA, AMD ve Intel için Vulkan. Değişince ilgili paket kurulur."],
@@ -178,7 +189,7 @@ export const T = {
       max_tokens: ["En uzun cevap (token)", "Düşünme dahil."],
     },
     options: {
-      cpu: "İşlemci (CPU)", gpu: "Ekran kartı (GPU)", off: "Kapalı", on: "Açık",
+      cpu: "İşlemci (CPU)", gpu: "Ekran kartı (GPU)", off: "Kapalı", on: "Açık", notify: "Haber ver", install: "Kendiliğinden güncelle",
       cuda: "CUDA (NVIDIA)", vulkan: "Vulkan (AMD, Intel)", rocm: "ROCm (AMD, deneysel)",
     },
     app: {
@@ -199,6 +210,7 @@ export const T = {
     runtimeFolder: "Klasör",
     switchTo: (n) => `${n} paketini kur`,
     update: "En yeni sürüme güncelle",
+    install: "Kur",
     repair: "Onar",
     back: (t) => `Önceki sürüme dön (${t})`,
     updateHelp: "Yeni sürüm modelle denenir; çalışmazsa şimdiki sürümde kalınır.",

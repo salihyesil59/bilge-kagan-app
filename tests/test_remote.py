@@ -180,6 +180,26 @@ def test_connection_errors_are_explained(client, engine, serve):
     assert client.post("/api/remote", json={"url": "??"}).status_code == 400
 
 
+def test_setup_can_be_skipped_for_an_external_server(home, tmp_path, serve):
+    """Hiçbir şey indirilmeden uygulama açılır ve dış sunucuyla sohbet edilir."""
+    e = Engine()
+    c = TestClient(api.create(e, "anahtar"), base_url="http://127.0.0.1")
+    c.get("/?token=anahtar")
+    assert c.post("/api/setup/skip").status_code == 200
+    state = c.get("/api/state").json()
+    assert state["settings"]["setup_done"] and not state["jobs"] and not state["runtime"]["active"]
+    c.post("/api/load")
+    settle(e, "error")
+    assert "kurulu değil" in e.chat.error
+
+    c.post("/api/remote", json={"url": f"127.0.0.1:{serve(key='').server_port}"})
+    settle(e, "ready")
+    assert ask(c, text="selam")[-1]["content"] == "Dış sunucudan merhaba."
+    e.close()
+    e.library._thread.join(5)
+    e.library.lib.conn.close()
+
+
 def test_choosing_a_local_model_leaves_the_server(client, engine, serve):
     server = serve(key="")
     client.post("/api/remote", json={"url": f"127.0.0.1:{server.server_port}"})

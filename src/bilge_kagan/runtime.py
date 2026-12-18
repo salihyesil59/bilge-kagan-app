@@ -121,6 +121,8 @@ class Runtime:
         else:
             folder = self.root / (runtime_id or self.settings["runtime"] or "yok")
         exe = find(folder, EXE)
+        if not exe and not (EXTERNAL or runtime_id or self.settings["runtime"]):  # kurulum atlandı
+            raise FileNotFoundError("llama.cpp kurulu değil. Ayarlar sayfasındaki llama.cpp bölümünden kurun.")
         if not exe:
             raise FileNotFoundError("llama.cpp dosyaları eksik. Ayarlar sayfasındaki llama.cpp bölümünden onarın.")
         env = dict(os.environ)

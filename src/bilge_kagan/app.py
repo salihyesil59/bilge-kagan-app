@@ -88,6 +88,7 @@ def main() -> None:
         server, url = serve(engine, dialogs, args.port, os.environ.get("BILGE_KAGAN_TOKEN", ""))
         engine.load()
         engine.updates.start(engine.settings["check_updates"] == "on")
+        engine.check_models()
         if args.no_window:
             print(url, flush=True)
             while server.started:

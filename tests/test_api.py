@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import fake_llama
 import pytest
@@ -301,6 +302,29 @@ def test_models_are_loaded_and_ejected_by_the_user(home, tmp_path, monkeypatch):
     e.close()
     e.library._thread.join(5)
     e.library.lib.conn.close()
+
+
+def test_loaded_model_is_updated_and_reopened(client, engine, monkeypatch):
+    wait(lambda: engine.chat.state == "ready")
+    model_id = engine.config()["chat_model"]
+    m = engine.models.get(model_id)
+
+    def fetch(url, dest, *rest):
+        assert engine.chat.state == "ready"  # indirme sürerken sohbet edilebilir
+        dest.write_bytes(b"yeni")
+        return dest
+
+    starts, start = [], llama.Server.start
+    monkeypatch.setattr(llama.Server, "start", lambda self, *a: starts.append(self.name) or start(self, *a))
+    monkeypatch.setattr("bilge_kagan.models.fetch", fetch)
+    monkeypatch.setattr(
+        "bilge_kagan.models.published", lambda page: {m["file"]: {"size": 4, "sha256": "f" * 64, "url": "yeni"}}
+    )
+    assert client.post("/api/models/check").json() == {"updates": 1}
+    assert client.post(f"/api/models/{model_id}/update").status_code == 200
+    wait(lambda: "chat" in starts and engine.chat.state == "ready")
+    assert Path(m["path"]).read_bytes() == b"yeni" and not engine.models.outdated()
+    assert client.post(f"/api/models/{model_id}/update").status_code == 400
 
 
 def test_eject_cancels_loading(engine, monkeypatch):

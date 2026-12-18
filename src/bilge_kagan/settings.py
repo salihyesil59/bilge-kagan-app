@@ -42,8 +42,11 @@ DEFAULTS: dict = {
     "library_mode": "auto",  # auto | on | off
     "web_mode": "auto",
     "check_updates": "on",  # açılışta uygulamanın yeni sürümüne bak: on | off
+    "model_updates": "notify",  # açılışta Hugging Face'e bak: notify (haber ver) | install (kendiliğinden kur) | off
     "local_models": [],  # [{"id", "path", "name"}]
     "model_files": {},  # katalog modelinin bilgisayarda bulunan, özeti doğrulanmış dosyası: {id: yol}
+    "model_versions": {},  # kurulu katalog modellerinin SHA-256 özeti
+    "model_latest": {},  # Hugging Face'te en son görülen sürümler: {id: {"size", "sha256", "url", "base"}}
 }
 
 CHOICES = {
@@ -54,6 +57,7 @@ CHOICES = {
     "library_mode": {"auto", "on", "off"},
     "web_mode": {"auto", "on", "off"},
     "check_updates": {"on", "off"},
+    "model_updates": {"notify", "install", "off"},
 }
 INTS = {
     "ctx": (2048, 131072), "remote_ctx": (2048, 1048576), "gpu_layers": (0, 999), "threads": (1, 256), "embed_threads": (1, 256),

@@ -1,5 +1,5 @@
 import { ChatView } from "./chat.js";
-import { aboutPage, libraryPage, modelsPage, settingsPage, setupPage } from "./pages.js";
+import { aboutPage, hasChatModel, libraryPage, modelsPage, settingsPage, setupPage } from "./pages.js";
 import { T } from "./tr.js";
 import { act, api, h, icon, modelButton, toast } from "./util.js";
 
@@ -64,6 +64,7 @@ const news = h("button.link.small.news", { hidden: true, onclick: () => {
   app.settingsTab = "app";
   app.go("settings", true);
 } });
+const modelNews = h("button.link.small.news", { hidden: true, onclick: () => app.go("models") }, T.newModel);
 const statusText = h("span");
 const statusModel = h("span.name");
 const status = h("button.status", { onclick: () => app.go("models") }, statusText, statusModel);
@@ -74,7 +75,7 @@ side.append(
   h("button.btn", { title: T.chat.helloPlain, onclick: () => app.go("chat", null, true) }, icon("plain"), T.plainChat),
   h("div", { id: "chats" }),
   ...["library", "models", "settings", "about"].map((p) => h("div.item.nav", { "data-key": p }, h("button", { onclick: () => app.go(p) }, icon(p), T[p]))),
-  news, dock);
+  news, modelNews, dock);
 
 async function refresh(force) {
   const state = await api("state");
@@ -100,6 +101,7 @@ function show(state) {
     drawn = state.chat.state + remote;
     dock.replaceChildren(status, modelButton(app, state, "button.btn.mini"));
   }
+  modelNews.hidden = !state.models.some((m) => m.outdated);
   news.hidden = !state.update.version;
   news.textContent = T.newVersion(state.update.version);
 }
@@ -113,7 +115,8 @@ async function poll() {
     side.hidden = !ready;
     if (ready && (!app.name || app.name === "setup")) {
       await app.refreshChats();
-      await app.go("chat", null);
+      // Kurulum atlandıysa sohbet edecek bir şey yok: dış sunucu ve modeller gösterilir
+      await (state.settings.remote_on || hasChatModel(state) ? app.go("chat", null) : app.go("models"));
     } else if (!ready && app.name !== "setup") await app.go("setup");
     show(state);
     const active = state.jobs.some((j) => j.state === "running") || state.update.state === "checking" || state.library.phase || state.chat.state === "starting" || app.name === "setup";

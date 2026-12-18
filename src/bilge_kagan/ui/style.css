@@ -117,6 +117,8 @@ details > summary { cursor: pointer; font-weight: 600; margin: 24px 0 8px; }
 .welcome { margin: auto; width: min(560px, 100%); padding: 32px; overflow-y: auto; }
 .welcome .rune { font-size: 30px; line-height: 1.6; display: block; }
 .welcome h1 { font-size: 28px; }
+.welcome .skip { margin-top: 16px; }
+.welcome .skip p { margin: 8px 0 0; }
 .welcome dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 18px; margin: 16px 0; }
 .welcome dt { color: var(--muted); white-space: nowrap; }
 .welcome dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
