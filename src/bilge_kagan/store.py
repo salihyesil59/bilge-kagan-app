@@ -36,7 +36,7 @@ class Store:
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.executescript(SCHEMA)
-        if "plain" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(chats)")}:  # düz sohbetten önceki dosya
+        if "plain" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(chats)")}:  # eski dosya
             with self.conn:
                 self.conn.execute("ALTER TABLE chats ADD COLUMN plain INTEGER NOT NULL DEFAULT 0")
 
