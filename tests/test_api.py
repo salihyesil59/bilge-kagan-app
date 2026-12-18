@@ -4,6 +4,7 @@ import json
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 
 import fake_llama
@@ -33,7 +34,7 @@ def engine(home, tmp_path, monkeypatch):
     fake_llama.prepare(home, tmp_path / "library")
     (tmp_path / "library" / "fizik.md").write_text(TEXT, encoding="utf-8")
     e = Engine()
-    e.load()
+    e.start()
     yield e
     e.close()
     if e.library.lib:
@@ -125,7 +126,7 @@ def test_missing_server_file_is_reported(engine, home):
     wait(lambda: engine.chat.state == "ready")
     engine.runtime.command()[0].unlink()
     engine.close_servers()
-    engine.load()
+    engine.start()
     wait(lambda: engine.chat.state == "error")
     assert "dosyaları eksik" in engine.chat.error
     assert engine.state()["runtime"]["active"]["ok"] is False
@@ -187,7 +188,7 @@ def test_large_library_is_embedded_on_the_gpu_while_the_chat_is_idle(home, tmp_p
     e = Engine()
     e.settings.update({"backend": "vulkan"})
     assert e.config()["embed_bulk"]
-    e.load()
+    e.start()
     wait(lambda: e.chat.state == "resting")
     chat = e.store.create("selam")
     assert list(e.answer(chat, "selam"))[-1]["type"] == "done"  # soru gelince sohbet modeli geri açılır
@@ -249,3 +250,48 @@ def test_model_chosen_during_setup_becomes_the_one_to_use(home, tmp_path, monkey
     assert c.post("/api/settings", json={"chat_model": "auto"}).status_code == 200
     assert not c.get("/api/state").json()["config"]["chat_model"].startswith("yerel-")
     e.close()
+
+
+def test_models_are_loaded_and_ejected_by_the_user(home, tmp_path, monkeypatch):
+    fake_llama.install(monkeypatch.setattr)
+    fake_llama.prepare(home, tmp_path / "library")
+    (tmp_path / "library" / "fizik.md").write_text(TEXT, encoding="utf-8")
+    e = Engine()
+    c = TestClient(api.create(e, "anahtar"), base_url="http://127.0.0.1")
+    c.get("/?token=anahtar")
+    e.load()  # uygulama açılışı: belgeler okunur, model yüklenmez
+    wait(lambda: e.library.status()["files"] == 1)
+    c.post("/api/settings", json={"ctx": 16384})
+    e._load()
+    assert e.chat.state == e.embed.state == "stopped"
+    assert "yüklü değil" in ask(c, text="selam")[-1]["text"]
+
+    c.post("/api/load")
+    wait(lambda: e.chat.state == e.embed.state == "ready")
+    assert ask(c, text="selam")[-1]["type"] == "done"
+    c.post("/api/eject")
+    assert e.chat.state == e.embed.state == "stopped" and not e.chat.alive()
+    e._load()
+    assert e.chat.state == "stopped"  # ayar değişikliği çıkarılan modeli geri açmaz
+    e.close()
+    e.library._thread.join(5)
+    e.library.lib.conn.close()
+
+
+def test_eject_cancels_loading(engine, monkeypatch):
+    wait(lambda: engine.chat.state == "ready")
+    engine.eject()
+    opened, go, stop = [], threading.Event(), llama.Server.stop
+
+    def slow(self, exe, env, args):
+        opened.append(self.name)
+        go.wait(10)
+        raise llama.ServerError("kapatıldı")
+
+    monkeypatch.setattr(llama.Server, "start", slow)
+    monkeypatch.setattr(llama.Server, "stop", lambda self: (go.set(), stop(self)))
+    engine.start()
+    assert engine.chat.state == "starting"
+    wait(lambda: opened)
+    engine.eject()
+    assert opened == ["embed"] and engine.chat.state == engine.embed.state == "stopped"

@@ -15,9 +15,13 @@ export const T = {
   confirmDeleteChat: (t) => `"${t}" sohbeti silinsin mi? Geri alınamaz.`,
   lost: "Uygulamayla bağlantı kesildi.",
 
-  status: { ready: "Model hazır", starting: "Model açılıyor…", stopped: "Model kapalı", error: "Model açılamadı", resting: "Belgeler hazırlanıyor" },
+  status: { ready: "Hazır", starting: "Yükleniyor…", stopped: "Yüklü değil", error: "Açılamadı", resting: "Belgeler hazırlanıyor" },
   newVersion: (v) => `Yeni sürüm: ${v}`,
   restart: "Modeli yeniden başlat",
+  load: "Yükle",
+  loadHelp: "Sohbet ve arama modellerini belleğe yükler",
+  eject: "Çıkar",
+  ejectHelp: "Sohbet ve arama modellerini bellekten çıkarır",
   show: "Klasörde göster",
 
   setup: {
@@ -49,6 +53,7 @@ export const T = {
     helloEmpty: "Belgelerinizi Kütüphane sayfasından eklerseniz sorularınızı onlara bakarak cevaplarım.",
     placeholder: "Bir şey sorun",
     resting: "Ekran kartı belgelerinizi aramaya hazırlıyor. Yazmaya başlayınca model birkaç saniyede geri açılır.",
+    unloaded: "Sohbete başlamak için modeli yükleyin.",
     send: "Gönder",
     stop: "Durdur",
     again: "Yeniden üret",
@@ -87,6 +92,7 @@ export const T = {
     },
     bulkSoon: "Sohbet bir dakika boş kalınca bu iş ekran kartına geçer ve çok hızlanır.",
     embeddingHelp: "Bu sürerken de arama yapabilirsiniz; sonuçlar hazırlık ilerledikçe iyileşir.",
+    embedWaits: (d, t) => `Anlamsal arama hazırlığı model yüklenince sürer: ${d} / ${t} parça hazır.`,
     upToDate: "Hepsi aramaya hazır.",
     embedOff: "Anlamsal arama kapalı; yalnızca kelimelerle aranıyor.",
     textless: "Metni olmayan PDF'ler",
@@ -97,15 +103,16 @@ export const T = {
   },
 
   mod: {
-    lead: "Modeller bilgisayarınızda çalışır. Emin değilseniz önerilenleri kullanın.",
+    lead: "Modeller bilgisayarınızda çalışır. Siz yükleyene kadar bellekte yer kaplamazlar; sohbet ve arama modeli birlikte yüklenir.",
     chat: "Sohbet modelleri",
     embed: "Arama (embedding) modelleri",
     recommended: "Bilgisayarınıza uygun",
-    active: "Kullanılıyor",
+    active: "Seçili",
+    loaded: "Yüklü",
     download: "İndir",
     resume: "Sürdür",
     pause: "Duraklat",
-    use: "Kullan",
+    use: "Seç",
     useFound: "Bilgisayardakini kullan",
     found: "Bilgisayarınızda bulundu",
     remove: "Sil",
@@ -130,7 +137,8 @@ export const T = {
     vramUnknown: "Bu modelin bellek ihtiyacı önceden hesaplanamıyor.",
     vramCpu: "Model işlemcide çalışacak.",
     over: "Sığmayabilir; bir kısmı işlemcide çalışır ve yavaşlar.",
-    groups: { general: "Genel", chat: "Sohbet modeli", sampling: "Cevap üretimi", embed: "Arama modeli", llama: "llama.cpp" },
+    tabs: { model: "Model", sampling: "Cevap üretimi", llama: "llama.cpp", app: "Uygulama" },
+    groups: { chat: "Sohbet modeli", embed: "Arama modeli" },
     fields: {
       check_updates: ["Açılışta yeni sürüme bak", "GitHub'a sorulur; belgeleriniz ve sohbetleriniz gönderilmez."],
       ctx: ["Bağlam boyutu", "Modelin aynı anda görebildiği metin (token). Büyüdükçe daha çok bellek ister."],
@@ -152,7 +160,6 @@ export const T = {
       cuda: "CUDA (NVIDIA)", vulkan: "Vulkan (AMD, Intel)", rocm: "ROCm (AMD, deneysel)",
     },
     app: {
-      title: "Uygulama",
       current: (v) => `Kurulu sürüm: ${v}`,
       latest: "En yeni sürümü kullanıyorsunuz.",
       available: (v, size) => `${v} sürümü hazır${size ? ` (${size})` : ""}.`,

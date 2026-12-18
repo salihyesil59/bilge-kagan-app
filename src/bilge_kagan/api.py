@@ -116,7 +116,13 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
 
     def restart(body, request):
         engine.close_servers()
-        engine.load()
+        engine.start()
+
+    def load(body, request):
+        engine.start()
+
+    def eject(body, request):
+        engine.eject()
 
     def open_logs(body, request):
         os.startfile(home() / "logs")
@@ -268,6 +274,8 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
             Route("/api/setup", action(setup), methods=["GET", "POST"]),
             post("/api/folder", choose_folder),
             post("/api/restart", restart),
+            post("/api/load", load),
+            post("/api/eject", eject),
             post("/api/logs", open_logs),
             post("/api/show", show),
             post("/api/models/add", add_local),

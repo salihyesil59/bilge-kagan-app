@@ -1,5 +1,5 @@
 import { T } from "./tr.js";
-import { act, api, gb, h, num, openUrl, progress, toast } from "./util.js";
+import { act, api, gb, h, icon, modelButton, num, openUrl, progress, toast } from "./util.js";
 
 // Her sayfa {root, update(state)}. update yalnızca görünen veri değişince çizer; böylece tıklamalar kaybolmaz.
 function live(root, pick, draw) {
@@ -76,10 +76,11 @@ export function libraryPage() {
     if (l.phase === "indexing") status = [h("div", L.indexing(num(l.done), num(l.total), l.name)), bar(l.done, l.total)];
     else if (state.config.embed_device === "off") status = h("div.muted", L.embedOff);
     else if (state.embed.state === "error") status = [h("div.error", state.embed.error), h("button.link", { onclick: act(() => api("restart", {})) }, T.restart)];
+    else if (l.embedded < l.chunks && state.embed.state === "stopped") status = h("div.muted", L.embedWaits(num(l.embedded), num(l.chunks)));
     else if (l.embedded < l.chunks) status = [h("div", L.embedding(num(l.embedded), num(l.chunks))), bar(l.embedded, l.chunks), h("div.small.muted", [l.eta && L.left(l.eta), L.embeddingHelp, state.config.embed_bulk && state.chat.state === "ready" && l.chunks - l.embedded >= 300 && L.bulkSoon].filter(Boolean).join(" "))];
     else status = l.files ? h("div.ok", L.upToDate) : null;
     const list = (title, help, files) => files.length
-      ? h("details", h("summary", `${title} (${files.length})`), help && h("p.small.muted", help), h("ul.files.small", files.map((f) => h("li", f))))
+      ? h("details.card", h("summary", title, h("span.tag", num(files.length))), help && h("p.small.muted", help), h("ul.files.small", files.map((f) => h("li", f))))
       : null;
     return [h("div.card", h("div.row", h("strong.grow", { style: "overflow-wrap:anywhere" }, l.dir), h("span.muted", L.summary(num(l.files), num(l.chunks)))), status),
       l.error && h("p.error", l.error), list(L.textless, L.textlessHelp, l.textless), list(L.failed, "", l.failed)];
@@ -103,7 +104,7 @@ export function libraryPage() {
       }
       if (added) toast(L.uploaded(added));
     },
-  }, L.drop);
+  }, icon("upload"), L.drop);
   const root = h("div.page", h("h1", T.library), h("p.muted", L.lead),
     h("div.row",
       h("button.btn.primary", { onclick: act(() => api("library/open", {})) }, L.open),
@@ -118,16 +119,18 @@ export function libraryPage() {
 
 // -- modeller --------------------------------------------------------------------
 
-export function modelsPage() {
+export function modelsPage(app) {
   const M = T.mod;
-  return live(h("div.page"), (s) => [s.models, s.jobs, s.config, s.models_dir], (state) => {
+  return live(h("div.page"), (s) => [s.models, s.jobs, s.config, s.models_dir, s.chat.state, s.embed.state], (state) => {
     const { config } = state;
     const call = (m, action) => act(() => api(`models/${m.id}/${action}`, {}));
     const card = (m) => {
       const j = job(state, "model:" + m.id);
       const active = m.id === config.chat_model || m.id === config.embed_model;
       const running = j?.state === "running";
+      const server = m.kind === "chat" ? state.chat.state : state.embed.state;
       const buttons = [];
+      if (m.id === config.chat_model && m.installed) buttons.push(modelButton(app, state, server === "stopped" || server === "error" ? "button.btn.primary" : "button.btn"));
       if (running) buttons.push(h("button.btn", { onclick: call(m, "pause") }, M.pause));
       else if (!m.installed && !m.local) buttons.push(h("button.btn.primary", { onclick: call(m, "download") }, m.found ? M.useFound : m.partial ? M.resume : M.download));
       if (m.installed && !active) buttons.push(h("button.btn", { onclick: call(m, "use") }, M.use));
@@ -137,10 +140,10 @@ export function modelsPage() {
           if (m.local || m.external || confirm(M.confirm(modelName(m)))) await api(`models/${m.id}/delete`, {});
         }) }, m.local || m.external ? M.forget : M.remove));
       }
-      return h("div.card",
+      return h("div.card" + (active ? ".active" : ""),
         h("div.row", h("div.grow",
           h("div.row", h("strong", modelName(m)), h("span.muted.small", gb(m.size)),
-            active && h("span.tag.on", M.active), m.id === state.recommended && h("span.tag", M.recommended)),
+            active && h("span.tag.on", server === "ready" ? M.loaded : M.active), m.id === state.recommended && h("span.tag", M.recommended)),
           h("div.small.muted", m.local ? `${M.local}: ${m.path}` : m.note),
           (m.found || m.external) && h("div.small.muted", { style: "overflow-wrap:anywhere" }, `${M.found}: ${m.found || m.path}`),
           m.local && !m.installed && h("div.small.error", M.missing)), buttons),
@@ -178,7 +181,7 @@ export function settingsPage(app) {
   let draft = {};
   const hints = {};
   const value = (key) => draft[key] ?? saved[key];
-  const memory = h("p.small");
+  const memory = h("div.memory");
   const save = h("button.btn.primary", { onclick: act(async () => {
     await api("settings", draft);
     toast(S.saved);
@@ -197,7 +200,7 @@ export function settingsPage(app) {
       save.disabled = false;
     } catch (e) {
       save.disabled = true;
-      memory.textContent = e.message;
+      memory.replaceChildren(h("div.small.error", e.message));
     }
   }
 
@@ -208,9 +211,11 @@ export function settingsPage(app) {
     }
     const g = (mib) => (mib / 1024).toLocaleString("tr", { maximumFractionDigits: 1 });
     const known = !value("chat_model").startsWith("yerel-");
-    memory.className = "small " + (cfg.vram_total && known && !cfg.fits ? "error" : "muted");
-    memory.textContent = !cfg.vram_total ? S.vramCpu : !known ? S.vramUnknown
-      : S.vram(g(cfg.vram_used), g(cfg.vram_total)) + (cfg.fits ? "" : ". " + S.over);
+    if (!cfg.vram_total || !known) return memory.replaceChildren(h("div.small.muted", cfg.vram_total ? S.vramUnknown : S.vramCpu));
+    const percent = Math.min(100, (100 * cfg.vram_used) / cfg.vram_total);
+    memory.replaceChildren(
+      h("div.small" + (cfg.fits ? ".muted" : ".error"), S.vram(g(cfg.vram_used), g(cfg.vram_total)) + (cfg.fits ? "" : ". " + S.over)),
+      h("div.bar" + (cfg.fits ? "" : ".over"), h("i", { style: `width:${percent}%` })));
   }
 
   function field(key) {
@@ -230,7 +235,7 @@ export function settingsPage(app) {
     hints[key] = h("div.value");
     return h("div.field", h("label", { htmlFor: key }, name), input, help ? h("div.help", help) : h("div.help"), hints[key]);
   }
-  const group = (title, keys) => [title && h("h2", title), h("div.card", keys.map(field))];
+  const group = (title, keys, ...rest) => [title && h("h2", title), h("div.card.fields", keys.map(field), rest)];
 
   const runtime = live(h("div.card"), (s) => [s.runtime, s.config.backend, s.jobs.filter((j) => j.key === "runtime"), s.settings.runtime_previous], (state) => {
     const { active, installed } = state.runtime;
@@ -277,16 +282,29 @@ export function settingsPage(app) {
     return body;
   });
 
+  const tabs = {
+    model: h("div",
+      group("", ["ctx", "backend", "embed_device"], memory),
+      h("details", h("summary", S.advanced),
+        group(S.groups.chat, ["kv_type", "gpu_layers", "flash_attn", "threads"]),
+        group(S.groups.embed, ["embed_threads"]))),
+    sampling: h("div", group("", ["temperature", "top_p", "presence_penalty", "repeat_penalty", "max_tokens"])),
+    llama: h("div", runtime.root),
+    app: h("div", version.root, group("", ["check_updates"])),
+  };
+  // Kaydedilmemiş değişiklikler sekme değişince kaybolmaz: hepsi sayfada durur, biri görünür
+  const tabButtons = Object.fromEntries(Object.keys(tabs).map((key) => [key, h("button", { onclick: () => open(key) }, S.tabs[key])]));
+  function open(key) {
+    app.settingsTab = key;
+    for (const k of Object.keys(tabs)) {
+      tabs[k].hidden = k !== key;
+      tabButtons[k].setAttribute("aria-pressed", k === key);
+    }
+  }
+  open(app.settingsTab || "model");
+
   const root = h("div.page", h("h1", T.settings), h("p.muted", S.lead),
-    group(S.groups.general, ["ctx", "embed_device", "backend"]), memory,
-    h("h2", S.groups.llama), runtime.root,
-    h("h2", S.app.title), version.root,
-    h("details", h("summary", S.advanced),
-      group(S.groups.chat, ["kv_type", "gpu_layers", "flash_attn", "threads"]),
-      group(S.groups.sampling, ["temperature", "top_p", "presence_penalty", "repeat_penalty", "max_tokens"]),
-      group(S.groups.embed, ["embed_threads"]),
-      group(S.app.title, ["check_updates"])),
-    bar);
+    h("div", h("div.tabs", Object.values(tabButtons))), Object.values(tabs), bar);
   paint(app.state.config);
   return {
     root,
@@ -302,8 +320,8 @@ export function settingsPage(app) {
 export function aboutPage() {
   const A = T.abt;
   return live(h("div.page"), (s) => s.version, (state) => [
-    h("div.rune", { lang: "otk", style: "font-size:28px" }, T.rune),
-    h("h1", T.app), h("p.muted", A.version(state.version)),
+    h("div.hero", h("div.rune", { lang: "otk" }, T.rune), h("h1", T.app), h("p.muted", A.version(state.version)),
+      h("button.btn", { onclick: () => openUrl("https://github.com/salihyesil59/bilge-kagan-app") }, A.code)),
     h("div.card",
       h("p", h("strong", A.built), " — ", h("button.link", { onclick: () => openUrl("https://bilge.gov.tr/license") }, "https://bilge.gov.tr/license")),
       h("p.muted", A.builtTr), h("p", A.text), h("p", A.ai)),

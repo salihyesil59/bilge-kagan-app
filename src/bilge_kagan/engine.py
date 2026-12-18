@@ -43,6 +43,7 @@ class Engine:
         self.library = LibraryService(self.settings.library_dir())
         self.ctx = 0  # sohbet modelinin gerçekte açıldığı bağlam
         self.notice = ""
+        self._wanted = False  # modelleri kullanıcı yükler; açılışta yüklenmez
         self._running: dict[str, list[str]] = {}  # açık sunucuların komut satırı
         self._loading = threading.Lock()
         self._answering = threading.Lock()
@@ -115,7 +116,7 @@ class Engine:
                 job.thread.join()
             if all(job.state == "done" for job in jobs) and not self._closed:
                 self.settings.update({"setup_done": True})
-                self.load()
+                self.start()
 
         threading.Thread(target=finish, name="setup", daemon=True).start()
 
@@ -171,8 +172,27 @@ class Engine:
 
     # -- model sunucuları --------------------------------------------------------
 
+    def start(self) -> None:
+        """Kullanıcı modeli yükledi: sohbet ve arama modelleri açılır, çıkarılana kadar açık kalır."""
+        self._wanted = True
+        if self.chat.state in ("stopped", "error"):
+            self.chat.state, self.chat.error = "starting", ""  # arama modeli önce açılır; bu arada da görünsün
+        self.load()
+
+    def eject(self) -> None:
+        """Modelleri bellekten çıkarır; süren yüklemeyi ve cevabı da durdurur."""
+        self._wanted = False
+        self._stop.set()
+        if self._answering.acquire(timeout=3):  # yarım cevap hata vermeden kaydedilsin
+            self._answering.release()
+        self.close_servers()
+        with self._loading:  # tam bu sırada açılan sunucu kalmasın
+            if not self._wanted:
+                self.close_servers()
+
     def load(self) -> None:
-        """Modelleri ayarlara uygun hâle getirir (arka planda); değişmeyen sunucu yeniden açılmaz."""
+        """Kütüphaneyi başlatır, yüklü modelleri ayarlara uygun hâle getirir (arka planda); değişmeyen sunucu yeniden
+        açılmaz."""
         threading.Thread(target=self._load, name="load", daemon=True).start()
 
     def _load(self) -> None:
@@ -183,6 +203,9 @@ class Engine:
             if self._bulk_thread is None:
                 self._bulk_thread = threading.Thread(target=self._bulk_loop, name="bulk", daemon=True)
                 self._bulk_thread.start()
+            if not self._wanted:
+                self.close_servers()  # llama.cpp denemesinden açık kalmış olabilir
+                return
             cfg = self.config()
             try:
                 exe, env = self.runtime.command()
@@ -190,7 +213,8 @@ class Engine:
                 self.chat.state, self.chat.error = "error", str(e)
                 return
             self._load_embed(exe, env, cfg)
-            self._load_chat(exe, env, cfg)
+            if self._wanted:
+                self._load_chat(exe, env, cfg)
 
     def _load_chat(self, exe: Path, env: dict, cfg: dict) -> None:
         model = self.models.get(cfg["chat_model"])
@@ -278,7 +302,8 @@ class Engine:
                 self.library.connect(self.embed.url, self.embed.key, model["name"], True)
                 return
         except (llama.ServerError, OSError):
-            self._bulk_ok = False
+            if self._wanted:  # kullanıcı modeli çıkardıysa deneme başarısız sayılmaz
+                self._bulk_ok = False
         finally:
             self._answering.release()
         self._load()
@@ -309,6 +334,8 @@ class Engine:
         self._writing = True
         try:
             self.library.hold.set()
+            if not self._wanted:
+                raise Busy("Model yüklü değil. Önce modeli yükleyin.")
             self._end_bulk()
             if self.chat.state != "ready" or not self.chat.alive():
                 if self.chat.proc and not self.chat.alive():  # sunucu kendiliğinden kapanmış

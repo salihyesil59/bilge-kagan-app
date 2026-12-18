@@ -26,6 +26,8 @@ Windows 10/11 · MIT lisansı · Telemetri yok
 2. Uygulama açılınca **Kur ve başla** düğmesine basın. Gerekli modeller ve llama.cpp bir kez indirilir (ekran kartınıza göre yaklaşık 5-11 GB). Modeller Hugging Face klasörünüzde varsa uygulama onları kendisi bulur; başka bir yerdeyse **Bilgisayardan seç** ile gösterebilirsiniz. Dosyalar kopyalanmaz, bulundukları yerden kullanılır.
 3. Kütüphane sayfasından belgelerinizi ekleyin ve sorun.
 
+Sonraki açılışlarda model kendiliğinden yüklenmez: sol alttaki **Yükle** ile belleğe alır, **Çıkar** ile belleği boşaltırsınız.
+
 Kurulum dosyası imzalı olmadığı için Windows "tanınmayan uygulama" uyarısı gösterebilir.
 
 > [!TIP]

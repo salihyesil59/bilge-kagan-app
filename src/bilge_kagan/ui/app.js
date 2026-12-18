@@ -1,7 +1,7 @@
 import { ChatView } from "./chat.js";
 import { aboutPage, libraryPage, modelsPage, settingsPage, setupPage } from "./pages.js";
 import { T } from "./tr.js";
-import { act, api, h, toast } from "./util.js";
+import { act, api, h, icon, modelButton, toast } from "./util.js";
 
 const PAGES = { library: libraryPage, models: modelsPage, settings: settingsPage, about: aboutPage, setup: setupPage };
 const side = document.getElementById("side");
@@ -33,6 +33,12 @@ const app = {
     this.mark();
   },
 
+  // "load" ya da "eject"; sonucu beklemeden yeni durumu gösterir
+  async model(action) {
+    await api(action, {});
+    show(await refresh());
+  },
+
   mark() {
     for (const el of side.querySelectorAll("[data-key]")) {
       const key = this.name === "chat" ? "chat:" + this.chat.id : this.name;
@@ -54,14 +60,20 @@ const app = {
   },
 };
 
-const news = h("button.link.small.news", { hidden: true, onclick: () => app.go("settings") });
-const status = h("button.status.small", { onclick: () => app.go("settings") });
+const news = h("button.link.small.news", { hidden: true, onclick: () => {
+  app.settingsTab = "app";
+  app.go("settings", true);
+} });
+const statusText = h("span");
+const statusModel = h("span.name");
+const status = h("button.status", { onclick: () => app.go("models") }, statusText, statusModel);
+const dock = h("div.dock", status);
 side.append(
   h("div.brand", T.app, h("span.rune", { lang: "otk" }, "𐰋")),
-  h("button.btn", { onclick: () => app.go("chat", null) }, T.newChat),
+  h("button.btn", { onclick: () => app.go("chat", null) }, icon("plus"), T.newChat),
   h("div", { id: "chats" }),
-  ...["library", "models", "settings", "about"].map((p) => h("div.item", { "data-key": p }, h("button", { onclick: () => app.go(p) }, T[p]))),
-  news, status);
+  ...["library", "models", "settings", "about"].map((p) => h("div.item.nav", { "data-key": p }, h("button", { onclick: () => app.go(p) }, icon(p), T[p]))),
+  news, dock);
 
 async function refresh(force) {
   const state = await api("state");
@@ -72,6 +84,22 @@ async function refresh(force) {
   state.recommended = app.recommended;
   app.state = state;
   return state;
+}
+
+let drawn = "";
+function show(state) {
+  app.page.update(state);
+  const m = state.models.find((x) => x.id === state.config.chat_model);
+  status.className = "status " + state.chat.state;
+  statusText.textContent = T.status[state.chat.state];
+  statusModel.textContent = m ? [m.name, m.quant].filter(Boolean).join(" ") : "";
+  status.title = state.chat.error || statusModel.textContent;
+  if (drawn !== state.chat.state) { // her yenilemede değişirse tıklama kaybolabilir
+    drawn = state.chat.state;
+    dock.replaceChildren(status, modelButton(app, state, "button.btn.mini"));
+  }
+  news.hidden = !state.update.version;
+  news.textContent = T.newVersion(state.update.version);
 }
 
 let lost = false;
@@ -85,12 +113,7 @@ async function poll() {
       await app.refreshChats();
       await app.go("chat", null);
     } else if (!ready && app.name !== "setup") await app.go("setup");
-    app.page.update(state);
-    status.className = "status small " + state.chat.state;
-    status.textContent = T.status[state.chat.state];
-    status.title = state.chat.error;
-    news.hidden = !state.update.version;
-    news.textContent = T.newVersion(state.update.version);
+    show(state);
     const active = state.jobs.some((j) => j.state === "running") || state.update.state === "checking" || state.library.phase || state.chat.state === "starting" || app.name === "setup";
     setTimeout(poll, active ? 1000 : 3000);
   } catch (e) {

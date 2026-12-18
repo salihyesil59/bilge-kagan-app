@@ -1,6 +1,6 @@
 import { copy, render } from "./markdown.js";
 import { T } from "./tr.js";
-import { act, api, h, openUrl, toast } from "./util.js";
+import { act, api, h, modelButton, openUrl, toast } from "./util.js";
 
 const C = T.chat;
 
@@ -53,9 +53,15 @@ export class ChatView {
       if (document.activeElement !== select) select.value = state.settings[key];
     }
     const { state: s, error, notice } = state.chat;
-    this.notice.replaceChildren(
-      s === "ready" ? notice : s === "resting" ? C.resting : s === "error" ? h("span.error", error + " ") : T.status[s] || "",
-      s === "error" ? h("button.link", { onclick: act(() => api("restart", {})) }, T.restart) : "");
+    const shown = [s, error, notice].join("|");
+    if (shown !== this.shown) { // her yenilemede çizilirse tıklama kaybolabilir
+      this.shown = shown;
+      const off = s === "stopped" || s === "starting" || s === "error";
+      this.notice.classList.toggle("off", off);
+      this.notice.replaceChildren(
+        h("span.grow" + (s === "error" ? ".error" : ""), s === "ready" ? notice : s === "resting" ? C.resting : s === "stopped" ? C.unloaded : s === "error" ? error : T.status[s]),
+        off ? modelButton(this.app, state, s === "starting" ? "button.btn" : "button.btn.primary") : "");
+    }
     if (s !== "resting") this.woken = false;
     this.button.disabled = !this.busy && s !== "ready" && s !== "resting";
     if (this.hello) this.hello.textContent = state.library.files ? C.helloLibrary(state.library.files) : C.helloEmpty;

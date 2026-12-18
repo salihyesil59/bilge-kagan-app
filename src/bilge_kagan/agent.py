@@ -96,6 +96,17 @@ NOW = re.compile(r"\b(bugün|bugünkü|yarın|şu an(da|ki)?|şimdi(ki)?|bu (haf
 QUESTION = re.compile(r"\?|\b(ne|neler|nedir|nasıl|kaç|kim|kimdir|hangi|nerede|m[ıiuü])\b", re.I)
 SMALL_TALK = re.compile(r"\b(nasılsın|naber|ne haber|n'?aber|ne yapıyorsun|keyifler|iyi misin|neler yapıyorsun)", re.I)
 
+# Yalnızca bunlardan oluşan mesaj sohbettir. "nasılsın" gibi kısa sözler bazı belgelere eşikten fazla benzeyebildiği
+# için benzerliğe bırakılmaz; içinde başka bir kelime geçen mesajda ("selam, entropi nedir") arama yapılır.
+CHATTER = re.compile(
+    r"\b(selam(lar)?|selamun|selamün|aleyk[üu]m|merhaba(lar)?|hey|günaydın|tünaydın|"
+    r"iyi (günler|akşamlar|geceler|çalışmalar)|hoş ?ça kal|hoş (geldin|bulduk)|görüşürüz|"
+    r"nasılsın(ız)?|nasıl gidiyor|naber|ne haber|n'aber|ne yapıyorsun|neler yapıyorsun|ne var ne yok|"
+    r"keyifler( nasıl)?|iyi misin|iyiyim|kimsin|adın ne|"
+    r"teşekkür(ler| ederim)?|sağ ?ol(un)?|eyvallah|rica ederim|tamam(dır)?|peki|süper|harika)\b"
+)
+FILLER = re.compile(r"\b(ben|sen|siz|de|da|çok|ya|bugün|bilge|kağan)\b")
+
 
 def lower_tr(text: str) -> str:
     return text.replace("İ", "i").replace("I", "ı").lower()
@@ -107,6 +118,12 @@ def needs_web(text: str) -> bool:
     if SMALL_TALK.search(text):
         return False
     return bool(FRESH.search(text) or (NOW.search(text) and QUESTION.search(text)))
+
+
+def is_chatter(text: str) -> bool:
+    """Selamlaşma, hâl hatır, teşekkür: otomatik modda kütüphanede aranmaz."""
+    rest, found = CHATTER.subn("", lower_tr(text))
+    return found > 0 and not re.search(r"\w", FILLER.sub("", rest))
 
 
 def find_tool_calls(text: str) -> list[tuple[str, dict]]:
@@ -356,7 +373,7 @@ class Agent:
             return self.run_tool(name, args, user_text, sources)
 
         # uygulamanın başlattığı aramalar
-        if library_mode != "off":
+        if library_mode == "on" or (library_mode == "auto" and not is_chatter(user_text)):
             hits = self.library.search(user_text, LIBRARY_HITS)
             if library_mode == "auto":
                 hits = [h for h in hits if self.library.relevant(user_text, h, MIN_SCORE)]

@@ -94,6 +94,31 @@ def test_greeting_starts_no_search(web):
     }  # fmt: skip
 
 
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Selam nasılsın", True),
+        ("MERHABA!", True),
+        ("Bugün nasılsın? :)", True),
+        ("Çok teşekkür ederim", True),
+        ("selam, entropi nedir", False),
+        ("Merhaba dünya programı", False),
+        ("kuantum", False),
+        ("Bilge Kağan", False),
+    ],
+)
+def test_chatter(text, expected):
+    assert A.is_chatter(text) is expected
+
+
+def test_chatter_is_not_searched_even_if_a_document_looks_similar(web):
+    library = FakeLibrary(hit(1, 0.9))
+    events, _, _ = run(FakeServer({"content": "İyiyim."}), "Selam nasılsın", library)
+    assert not names(events) and not library.queries
+    events, _, _ = run(FakeServer({"content": "x"}), "Selam nasılsın", library, library_mode="on")
+    assert names(events) == ["search_library"]
+
+
 def test_relevant_library_hits_are_given_before_the_model_answers(web):
     server = FakeServer({"content": "Cevap [1]."})
     events, done, sources = run(server, "entropi nedir", FakeLibrary(hit(7), hit(8, 0.1)))
