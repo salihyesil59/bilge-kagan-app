@@ -223,7 +223,7 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
         messages = engine.store.messages(chat_id)
         for m in messages:
             m["data"].pop("trace", None)
-        return {"messages": messages}
+        return {"messages": messages, "plain": engine.store.is_plain(chat_id)}
 
     def stop(body, request):
         engine.stop_answer()
@@ -250,7 +250,7 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
                     text = engine.store.drop_last_answer(int(chat_id)) or ""
                 if not text:
                     raise Busy("Boş mesaj gönderilemez.")
-                chat_id = int(chat_id) if chat_id else engine.store.create(text)
+                chat_id = int(chat_id) if chat_id else engine.store.create(text, body.get("plain") is True)
                 yield {"type": "chat", "id": chat_id}
                 yield from engine.answer(chat_id, text)
             except Busy as e:

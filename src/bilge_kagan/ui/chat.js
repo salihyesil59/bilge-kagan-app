@@ -9,6 +9,7 @@ export class ChatView {
   constructor(app) {
     this.app = app;
     this.id = null;
+    this.plain = false; // düz sohbet: araç ve sistem mesajı yok
     this.busy = false;
     this.log = h("div", { id: "log" });
     this.notice = h("div.notice");
@@ -33,11 +34,16 @@ export class ChatView {
       title: C.modeHelp,
       onchange: (e) => api("settings", { [key]: e.target.value }).catch((err) => toast(err.message)),
     }, Object.entries(C.modes).map(([v, label]) => h("option", { value: v }, label)))]));
+    this.modeRow = [
+      h("label.mode", T.library, this.modes.library_mode),
+      h("label.mode", C.web, this.modes.web_mode),
+    ];
+    this.plainNote = h("span.mode", { title: C.plainHelp, hidden: true }, C.plainNote);
     this.root = [
       this.log,
       h("div", { id: "composer" }, this.notice, h("div.box", this.input, h("div.row",
-        h("label.mode", T.library, this.modes.library_mode),
-        h("label.mode", C.web, this.modes.web_mode),
+        this.modeRow,
+        this.plainNote,
         this.button))),
     ];
   }
@@ -64,20 +70,28 @@ export class ChatView {
     }
     if (s !== "resting") this.woken = false;
     this.button.disabled = !this.busy && s !== "ready" && s !== "resting";
-    if (this.hello) this.hello.textContent = state.library.files ? C.helloLibrary(state.library.files) : C.helloEmpty;
+    if (this.hello) this.hello.textContent = this.plain ? C.helloPlain : state.library.files ? C.helloLibrary(state.library.files) : C.helloEmpty;
   }
 
-  async open(id) {
+  setPlain(plain) {
+    this.plain = plain;
+    for (const label of this.modeRow) label.hidden = plain;
+    this.plainNote.hidden = !plain;
+  }
+
+  async open(id, plain = false) {
     this.id = id;
     this.hello = null;
     this.log.replaceChildren();
     if (!id) {
+      this.setPlain(plain);
       this.hello = h("p.muted");
       this.log.append(h("div.empty", h("div.rune", { lang: "otk" }, T.rune), h("h1", C.hello), this.hello,
         h("p.small.muted", C.aiNote)));
     } else {
-      const { messages } = await api("chats/" + id);
+      const { messages, plain } = await api("chats/" + id);
       if (this.id !== id) return;
+      this.setPlain(plain);
       for (const m of messages) {
         if (m.role === "user") this.addUser(m.content);
         else {
@@ -119,7 +133,7 @@ export class ChatView {
     this.log.scrollTop = this.log.scrollHeight;
     const started = this.id;
     try {
-      const r = await fetch("/api/ask", { method: "POST", body: JSON.stringify({ chat: this.id, text, again }) });
+      const r = await fetch("/api/ask", { method: "POST", body: JSON.stringify({ chat: this.id, text, again, plain: this.plain }) });
       const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
       let rest = "";
       for (;;) {

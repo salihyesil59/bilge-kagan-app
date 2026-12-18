@@ -13,17 +13,17 @@ const app = {
   name: "",
   chat: null,
 
-  // Bir sayfaya geçer; chat için id sohbetin numarası (null: yeni sohbet)
-  async go(name, id) {
+  // Bir sayfaya geçer; chat için id sohbetin numarası (null: yeni sohbet), plain yeni sohbetin düz olması
+  async go(name, id, plain = false) {
     if (name === this.name && name !== "chat" && !id) return;
     this.name = name;
     document.getElementById("panel").hidden = true;
     if (name === "chat") {
       this.chat ??= new ChatView(this);
-      if (this.chat.busy && this.chat.id !== id) this.chat = new ChatView(this); // süren cevap arka planda biter
+      if (this.chat.busy && (!id || this.chat.id !== id)) this.chat = new ChatView(this); // süren cevap arka planda biter
       this.page = this.chat;
       main.replaceChildren(...this.chat.root);
-      if (!this.chat.busy) await this.chat.open(id ?? null);
+      if (!this.chat.busy) await this.chat.open(id ?? null, plain);
     } else {
       if (id) await refresh(true); // ayarlar kaydedildi: yeni değerlerle kur
       this.page = PAGES[name](this);
@@ -49,7 +49,7 @@ const app = {
   async refreshChats() {
     const { chats } = await api("chats");
     document.getElementById("chats").replaceChildren(...chats.map((c) => h("div.item", { "data-key": "chat:" + c.id },
-      h("button", { title: c.title, onclick: () => this.go("chat", c.id) }, c.title),
+      h("button", { title: c.title, onclick: () => this.go("chat", c.id) }, c.plain ? icon("plain") : "", c.title),
       h("button.icon", { title: T.remove, "aria-label": T.remove, onclick: act(async () => {
         if (!confirm(T.confirmDeleteChat(c.title))) return;
         await api("chats/" + c.id, undefined, "DELETE");
@@ -71,6 +71,7 @@ const dock = h("div.dock", status);
 side.append(
   h("div.brand", T.app, h("span.rune", { lang: "otk" }, "𐰋")),
   h("button.btn", { onclick: () => app.go("chat", null) }, icon("plus"), T.newChat),
+  h("button.btn", { title: T.chat.helloPlain, onclick: () => app.go("chat", null, true) }, icon("plain"), T.plainChat),
   h("div", { id: "chats" }),
   ...["library", "models", "settings", "about"].map((p) => h("div.item.nav", { "data-key": p }, h("button", { onclick: () => app.go(p) }, icon(p), T[p]))),
   news, dock);

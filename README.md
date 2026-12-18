@@ -16,6 +16,7 @@ Windows 10/11 · MIT lisansı · Telemetri yok
 
 - **Belgelerinizden cevaplar.** PDF, Word (.docx), Markdown ve metin dosyalarınızı klasöre atın, sorunuzu sorun. Kaynağa tıklayınca ilgili bölüm yanda açılır.
 - **Güncel konularda web'e bakar.** Hava durumu ya da son sürüm gibi sorularda aramayı kendisi başlatır. Ne aradığını ve hangi sayfayı okuduğunu sohbette görürsünüz; isterseniz web'i tamamen kapatırsınız.
+- **Düz sohbet.** İsterseniz modelle araçsız konuşursunuz: kütüphane, web ve sistem mesajı olmadan, modelin kendi ayarlarıyla.
 - **Yerelde çalışır.** Model, belgeler ve sohbetler bilgisayarınızda kalır. Hesap ya da API anahtarı gerekmez.
 - **Ayar istemez.** Donanımınızı tanır; uygun modeli, bağlam boyutunu ve llama.cpp sürümünü seçer. Her ayarı sonradan elle değiştirebilirsiniz.
 - **Kendini günceller.** Uygulama, modeller ve llama.cpp uygulamanın içinden yenilenir.

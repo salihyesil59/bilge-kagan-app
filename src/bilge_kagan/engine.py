@@ -349,8 +349,12 @@ class Engine:
             self.store.add(chat_id, "user", text)
             agent = Agent(self.chat, self.library, self.settings, self.ctx)
             steps: dict[str, dict] = {}
+            if self.store.is_plain(chat_id):
+                events = agent.run_plain(turns, text, self._stop)
+            else:
+                events = agent.run(turns, text, sources, self._stop)
             try:
-                for event in agent.run(turns, text, sources, self._stop):
+                for event in events:
                     if event["type"] == "tool":
                         steps[event["id"]] = {k: event[k] for k in ("name", "args")}
                     elif event["type"] == "tool_result":

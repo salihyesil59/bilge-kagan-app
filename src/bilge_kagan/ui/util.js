@@ -18,6 +18,7 @@ export function h(spec, ...rest) {
 
 const ICONS = {
   plus: "M12 5v14M5 12h14",
+  plain: "M4 5h16v11H11l-4 4v-4H4z",
   library: "M5 4h4v16H5zM9 4h4v16H9zM13.5 5.2l3.8-1 3.7 14.6-3.8 1z",
   models: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9",
   settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",

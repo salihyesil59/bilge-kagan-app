@@ -84,6 +84,24 @@ def test_question_is_answered_from_the_library(client, engine):
     assert client.get("/api/chats").json()["chats"] == []
 
 
+def test_plain_chat_stays_plain(client, engine, monkeypatch):
+    bodies, post = [], engine.chat.post
+    monkeypatch.setattr(
+        engine.chat, "post", lambda path, body, *a, **k: (bodies.append(body), post(path, body, *a, **k))[1]
+    )
+    question = "Entropi sistemin düzensizliğinin ölçüsüdür"
+    events = ask(client, text=question, plain=True)
+    chat_id = events[0]["id"]
+    assert events[-1]["type"] == "done" and not [e for e in events if e["type"] == "tool"]
+    ask(client, chat=chat_id, text=question)
+    ask(client, chat=chat_id, again=True)
+    sent = [b for b in bodies if "messages" in b]
+    assert len(sent) == 3
+    assert all("tools" not in b and {m["role"] for m in b["messages"]} <= {"user", "assistant"} for b in sent)
+    assert client.get(f"/api/chats/{chat_id}").json()["plain"] is True
+    assert client.get("/api/chats").json()["chats"][0]["plain"] == 1
+
+
 def test_error_while_answering_is_kept_in_the_chat(client, engine, monkeypatch):
     def broken(*args, **kwargs):
         raise ConnectionError

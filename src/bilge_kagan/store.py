@@ -11,7 +11,12 @@ from pathlib import Path
 from bilge_kagan.paths import home
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS chats (id INTEGER PRIMARY KEY, title TEXT NOT NULL, updated REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS chats (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    updated REAL NOT NULL,
+    plain INTEGER NOT NULL DEFAULT 0  -- 1: düz sohbet (sistem mesajı ve araç yok)
+);
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
     chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
@@ -31,6 +36,9 @@ class Store:
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.executescript(SCHEMA)
+        if "plain" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(chats)")}:  # düz sohbetten önceki dosya
+            with self.conn:
+                self.conn.execute("ALTER TABLE chats ADD COLUMN plain INTEGER NOT NULL DEFAULT 0")
 
     def _run(self, sql: str, args: tuple = ()) -> sqlite3.Cursor:
         with self.lock, self.conn:
@@ -41,12 +49,18 @@ class Store:
             return self.conn.execute(sql, args).fetchall()
 
     def chats(self) -> list[dict]:
-        return [dict(r) for r in self._all("SELECT id, title, updated FROM chats ORDER BY updated DESC")]
+        return [dict(r) for r in self._all("SELECT id, title, updated, plain FROM chats ORDER BY updated DESC")]
 
-    def create(self, first_message: str) -> int:
+    def create(self, first_message: str, plain: bool = False) -> int:
         title = " ".join(first_message.split())
         title = title if len(title) <= 48 else title[:47].rstrip() + "…"
-        return self._run("INSERT INTO chats (title, updated) VALUES (?, ?)", (title, time.time())).lastrowid
+        return self._run(
+            "INSERT INTO chats (title, updated, plain) VALUES (?, ?, ?)", (title, time.time(), int(plain))
+        ).lastrowid
+
+    def is_plain(self, chat_id: int) -> bool:
+        rows = self._all("SELECT plain FROM chats WHERE id = ?", (chat_id,))
+        return bool(rows and rows[0]["plain"])
 
     def rename(self, chat_id: int, title: str) -> None:
         self._run("UPDATE chats SET title = ? WHERE id = ?", (title.strip()[:120] or "Sohbet", chat_id))

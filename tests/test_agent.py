@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import sqlite3
 import threading
 from datetime import date
 
@@ -147,7 +148,7 @@ def test_weather_starts_a_web_search_and_the_first_page_is_read(web):
     assert web == [("search", "Bugün İstanbul'da hava nasıl?"), ("fetch", "https://hava.example/ist")]
     assert "12 derece, yağmurlu" in server.bodies[0]["messages"][-1]["content"]  # uygulama okudu, model istemeden
     assert [s["n"] for s in sources] == [1]
-    assert server.bodies[1]["messages"][-2]["reasoning_content"] == "Sayfaya bakayım"
+    assert server.bodies[1]["messages"] == server.bodies[0]["messages"]  # aynı sayfa yeniden istenince yinelenmez
     assert done["content"] == "12 derece [1]."
 
 
@@ -182,6 +183,54 @@ def test_repeated_call_is_not_run_again(web):
     server = FakeServer(call, call, {"content": "son"})
     _, done, _ = run(server, "soru")
     assert web == [("search", "a")] and done["content"] == "son"
+
+
+def test_model_that_only_repeats_a_search_must_answer():
+    repeat = {"calls": [("search_library", {"query": "bir şeyler anlat"})]}
+    server = FakeServer(repeat, {"content": "Çift yarık deneyi…"})
+    _, done, _ = run(server, "bir şeyler anlat", FakeLibrary(hit(1, 0.1)), library_mode="on")
+    assert "tools" in server.bodies[0] and "tools" not in server.bodies[1]
+    assert server.bodies[1]["messages"] == server.bodies[0]["messages"]  # yineleme modele gösterilmez
+    assert done["content"] == "Çift yarık deneyi…"
+
+
+def test_irrelevant_hits_are_not_shown_to_the_model_when_the_library_is_on():
+    server = FakeServer({"content": "x"}, {"content": "x"})
+    events, _, sources = run(server, "bir şeyler anlat", FakeLibrary(hit(1, 0.1)), library_mode="on", web_mode="off")
+    assert names(events) == ["search_library"] and not sources  # kullanıcı aramayı görür
+    assert [m["role"] for m in server.bodies[0]["messages"]] == ["system", "user"]
+    _, _, sources = run(server, "entropi", FakeLibrary(hit(1, 0.1), hit(2), hit(3, None)), library_mode="on")
+    assert [s["chunk"] for s in sources] == [2, 3]
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Bana kuantum mekaniğini anlatır mısın", True),
+        ("Entropi nedir?", True),
+        ("Griffiths kitabını anlat", False),
+        ("Bu belgede ne anlatılıyor", False),
+        ("Planck sabiti kaç", False),
+    ],
+)
+def test_wants_explanation(text, expected):
+    assert A.wants_explanation(text) is expected
+
+
+def test_library_source_can_be_given_as_its_title_line():
+    call = {"reasoning": "Okuyayım", "calls": [("read_library", {"source": "[1] Kitap 7 (fizik/k7.pdf, sayfa 7)"})]}
+    server = FakeServer(call, {"content": "x"})
+    run(server, "entropi nedir", FakeLibrary(hit(7)))
+    assert server.bodies[1]["messages"][-1]["content"].startswith("parça 7")
+    assert server.bodies[1]["messages"][-2]["reasoning_content"] == "Okuyayım"
+
+
+def test_own_knowledge_is_allowed_for_library_but_not_web_results(web):
+    server = FakeServer({"content": "x"}, {"content": "x"})
+    run(server, "kuantum", FakeLibrary(hit(1)), library_mode="on", web_mode="off")
+    assert "kendi bilginle" in server.bodies[0]["messages"][-1]["content"]
+    run(server, "dolar kaç tl", web_mode="on")
+    assert "kendi bilginle" not in server.bodies[1]["messages"][-1]["content"]
 
 
 def test_tool_rounds_are_limited(web):
@@ -295,6 +344,28 @@ def test_store_round_trip():
     store.add(chat, "user", "x")
     store.delete(chat)
     assert store.chats() == [] and store.messages(chat) == []
+
+
+def test_plain_chat_sends_only_the_conversation(web):
+    server = FakeServer({"reasoning": "hm", "content": "Merhaba (1)."})
+    agent = A.Agent(server, FakeLibrary(hit(1)), Settings(), 8192)
+    turn = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
+    events = list(agent.run_plain([turn], "Bugün dolar kaç tl?", threading.Event()))
+    assert server.bodies[0]["messages"] == [*turn, {"role": "user", "content": "Bugün dolar kaç tl?"}]
+    assert set(server.bodies[0]) == {"messages", "stream", "max_tokens", "cache_prompt"}
+    assert events[-1]["content"] == "Merhaba (1)." and events[-1]["reasoning"] == "hm" and not web
+
+
+def test_chats_from_before_plain_chat_are_kept(home):
+    home.mkdir(exist_ok=True)
+    conn = sqlite3.connect(home / "chats.sqlite")
+    conn.execute("CREATE TABLE chats (id INTEGER PRIMARY KEY, title TEXT NOT NULL, updated REAL NOT NULL)")
+    conn.execute("INSERT INTO chats VALUES (1, 'eski', 1)")
+    conn.commit()
+    conn.close()
+    store = Store()
+    assert store.chats()[0]["title"] == "eski" and not store.is_plain(1)
+    assert store.is_plain(store.create("x", plain=True))
 
 
 def test_source_numbers_in_parentheses_become_citations():
