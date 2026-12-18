@@ -22,10 +22,7 @@ Windows 10/11 · MIT lisansı · Telemetri yok
 
 ## Kurulum
 
-> [!NOTE]
-> İlk kurulum dosyası henüz yayımlanmadı. Yayımlanınca [Releases](https://github.com/salihyesil59/bilge-kagan-app/releases) sayfasında olacak. O zamana kadar [kaynaktan çalıştırabilirsiniz](#kaynaktan-çalıştırma).
-
-1. `BilgeKagan-Setup-….exe` dosyasını indirip çalıştırın. Yönetici izni gerekmez.
+1. [Son sürüm sayfasından](https://github.com/salihyesil59/bilge-kagan-app/releases/latest) `BilgeKagan-Setup-….exe` dosyasını indirip çalıştırın. Yönetici izni gerekmez.
 2. Uygulama açılınca **Kur ve başla** düğmesine basın. Gerekli modeller ve llama.cpp bir kez indirilir (ekran kartınıza göre yaklaşık 5-11 GB).
 3. Kütüphane sayfasından belgelerinizi ekleyin ve sorun.
 
