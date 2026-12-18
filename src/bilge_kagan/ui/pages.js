@@ -119,23 +119,61 @@ export function libraryPage() {
 
 // -- modeller --------------------------------------------------------------------
 
+// Yazılan adres ve anahtar durum yenilenince silinmesin diye alanlar bir kez kurulur
+function remoteCard(app) {
+  const R = T.mod.remote;
+  const { remote_on, remote_url } = app.state.settings;
+  const enter = (e) => e.key === "Enter" && connect.click();
+  const url = h("input", { id: "remote_url", value: remote_url, placeholder: "127.0.0.1:8080", spellcheck: false, onkeydown: enter });
+  const key = h("input", { id: "remote_key", type: "password", autocomplete: "off", onkeydown: enter });
+  const send = async (value) => {
+    if (!url.value.trim()) throw new Error(R.noUrl);
+    await api("remote", { url: url.value, key: value });
+    key.value = "";
+  };
+  const connect = h("button.btn.primary", { onclick: act(() => send(key.value.trim() || undefined)) }, T.connect);
+  const info = live(h("div"), (s) => [s.settings, s.chat, s.remote], (state) => {
+    const { settings, chat, remote } = state;
+    key.placeholder = remote.key ? R.keySaved : R.keyEmpty;
+    const set = (name) => (e) => api("settings", { [name]: e.target.value === "" ? "auto" : name === "remote_ctx" ? Number(e.target.value) : e.target.value }).catch((err) => toast(err.message));
+    const on = settings.remote_on;
+    return [
+      on && h("div.small" + (chat.state === "error" ? ".error" : chat.state === "ready" ? ".ok" : ".muted"), chat.state === "error" ? chat.error : `${T.status[chat.state === "stopped" ? "offline" : chat.state === "starting" ? "connecting" : chat.state]} · ${settings.remote_url}`),
+      on && chat.state === "ready" && h("div.row",
+        h("label.mode", R.model, h("select", { onchange: set("remote_model") }, remote.models.map((m) => h("option", { value: m, selected: m === remote.model }, m)))),
+        h("label.mode", R.ctx, h("input", { type: "number", min: 2048, step: 1024, style: "width:110px", placeholder: chat.ctx, value: settings.remote_ctx === "auto" ? "" : settings.remote_ctx, onchange: set("remote_ctx") }))),
+      (on || remote.key) && h("div.row",
+        on && h("button.btn", { onclick: act(() => api("remote/off", {})) }, R.back),
+        remote.key && h("button.link.small", { onclick: act(() => send("")) }, R.forget)),
+    ];
+  });
+  const root = h("details.card", { open: remote_on }, h("summary", h("strong", R.title)),
+    h("p.small.muted", R.lead),
+    h("div.remote", h("label", { htmlFor: "remote_url" }, R.url), url, h("label", { htmlFor: "remote_key" }, R.key), key, h("span"), h("div", connect)),
+    info.root);
+  return { root, update: info.update };
+}
+
 export function modelsPage(app) {
   const M = T.mod;
-  return live(h("div.page"), (s) => [s.models, s.jobs, s.config, s.models_dir, s.chat.state, s.embed.state], (state) => {
+  const remote = remoteCard(app);
+  const list = live(h("div"), (s) => [s.settings.remote_on, s.models, s.jobs, s.config, s.models_dir, s.chat.state, s.embed.state], (state) => {
     const { config } = state;
     const call = (m, action) => act(() => api(`models/${m.id}/${action}`, {}));
     const card = (m) => {
       const j = job(state, "model:" + m.id);
-      const active = m.id === config.chat_model || m.id === config.embed_model;
+      const unused = m.kind === "chat" && state.settings.remote_on; // yerine dış sunucu kullanılıyor
+      const chosen = m.id === config.chat_model || m.id === config.embed_model;
+      const active = chosen && !unused;
       const running = j?.state === "running";
       const server = m.kind === "chat" ? state.chat.state : state.embed.state;
       const buttons = [];
-      if (m.id === config.chat_model && m.installed) buttons.push(modelButton(app, state, server === "stopped" || server === "error" ? "button.btn.primary" : "button.btn"));
+      if (m.id === config.chat_model && m.installed && !unused) buttons.push(modelButton(app, state, server === "stopped" || server === "error" ? "button.btn.primary" : "button.btn"));
       if (running) buttons.push(h("button.btn", { onclick: call(m, "pause") }, M.pause));
       else if (!m.installed && !m.local) buttons.push(h("button.btn.primary", { onclick: call(m, "download") }, m.found ? M.useFound : m.partial ? M.resume : M.download));
       if (m.installed && !active) buttons.push(h("button.btn", { onclick: call(m, "use") }, M.use));
       if (m.installed || m.partial) buttons.push(h("button.btn", { onclick: act(() => api("show", { model: m.id })) }, T.show));
-      if (!running && !active && (m.installed || m.partial || m.local)) {
+      if (!running && !chosen && (m.installed || m.partial || m.local)) {
         buttons.push(h("button.btn.danger", { onclick: act(async () => {
           if (m.local || m.external || confirm(M.confirm(modelName(m)))) await api(`models/${m.id}/delete`, {});
         }) }, m.local || m.external ? M.forget : M.remove));
@@ -151,13 +189,19 @@ export function modelsPage(app) {
     };
     const of = (kind) => state.models.filter((m) => m.kind === kind).map(card);
     const pageOf = (kind) => h("button.link.small", { onclick: () => openUrl(state.models.find((m) => m.kind === kind).page) }, M.page);
-    return [h("h1", T.models), h("p.muted", M.lead),
-      h("div.row", h("h2.grow", M.chat), pageOf("chat")), of("chat"),
+    return [h("div.row", h("h2.grow", M.chat), pageOf("chat")), of("chat"),
       h("div", h("button.btn", { onclick: act(() => api("models/add", {})) }, M.add)),
       h("div.row", h("h2.grow", M.embed), pageOf("embed")), of("embed"),
       h("p.small.muted", { style: "margin-top:20px" }, `${M.folder}: ${state.models_dir} `,
         h("button.link", { onclick: act(() => api("folder", { key: "models_dir" })) }, T.setup.change))];
   });
+  return {
+    root: h("div.page", h("h1", T.models), h("p.muted", M.lead), remote.root, list.root),
+    update(state) {
+      remote.update(state);
+      list.update(state);
+    },
+  };
 }
 
 // -- ayarlar ---------------------------------------------------------------------

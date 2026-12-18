@@ -93,10 +93,11 @@ function show(state) {
   const m = state.models.find((x) => x.id === state.config.chat_model);
   status.className = "status " + state.chat.state;
   statusText.textContent = T.status[state.chat.state];
-  statusModel.textContent = m ? [m.name, m.quant].filter(Boolean).join(" ") : "";
+  const remote = state.settings.remote_on;
+  statusModel.textContent = remote ? state.remote.model || state.settings.remote_url : m ? [m.name, m.quant].filter(Boolean).join(" ") : "";
   status.title = state.chat.error || statusModel.textContent;
-  if (drawn !== state.chat.state) { // her yenilemede değişirse tıklama kaybolabilir
-    drawn = state.chat.state;
+  if (drawn !== state.chat.state + remote) { // her yenilemede değişirse tıklama kaybolabilir
+    drawn = state.chat.state + remote;
     dock.replaceChildren(status, modelButton(app, state, "button.btn.mini"));
   }
   news.hidden = !state.update.version;

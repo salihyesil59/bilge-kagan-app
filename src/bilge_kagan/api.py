@@ -124,6 +124,13 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
     def eject(body, request):
         engine.eject()
 
+    def use_remote(body, request):
+        key = body.get("key")
+        engine.use_remote(str(body.get("url") or ""), None if key is None else str(key))
+
+    def use_local(body, request):
+        engine.use_local()
+
     def open_logs(body, request):
         os.startfile(home() / "logs")
 
@@ -156,7 +163,9 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
             engine.models.delete(model_id)
         elif what == "use":
             kind = engine.models.get(model_id)["kind"]
-            engine.update_settings({"chat_model" if kind == "chat" else "embed_model": model_id})
+            engine.update_settings(
+                {"chat_model": model_id, "remote_on": False} if kind == "chat" else {"embed_model": model_id}
+            )
 
     def add_local(body, request):
         for path in dialogs.file(("GGUF (*.gguf)",), False):
@@ -276,6 +285,8 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
             post("/api/restart", restart),
             post("/api/load", load),
             post("/api/eject", eject),
+            post("/api/remote", use_remote),
+            post("/api/remote/off", use_local),
             post("/api/logs", open_logs),
             post("/api/show", show),
             post("/api/models/add", add_local),

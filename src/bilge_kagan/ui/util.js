@@ -41,8 +41,10 @@ export function icon(name) {
 export function modelButton(app, state, spec = "button.btn") {
   const s = state.chat.state;
   const load = s === "stopped" || s === "error";
-  return h(spec, { title: load ? T.loadHelp : s === "starting" ? "" : T.ejectHelp, onclick: act(() => app.model(load ? "load" : "eject")) },
-    load ? T.load : s === "starting" ? T.cancel : T.eject);
+  const [on, onHelp, off, offHelp] = state.settings.remote_on
+    ? [T.connect, T.connectHelp, T.disconnect, T.disconnectHelp] : [T.load, T.loadHelp, T.eject, T.ejectHelp];
+  return h(spec, { title: load ? onHelp : s === "starting" ? "" : offHelp, onclick: act(() => app.model(load ? "load" : "eject")) },
+    load ? on : s === "starting" ? T.cancel : off);
 }
 
 export async function api(path, body, method) {

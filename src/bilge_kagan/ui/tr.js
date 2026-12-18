@@ -16,13 +16,17 @@ export const T = {
   confirmDeleteChat: (t) => `"${t}" sohbeti silinsin mi? Geri alınamaz.`,
   lost: "Uygulamayla bağlantı kesildi.",
 
-  status: { ready: "Hazır", starting: "Yükleniyor…", stopped: "Yüklü değil", error: "Açılamadı", resting: "Belgeler hazırlanıyor" },
+  status: { ready: "Hazır", starting: "Yükleniyor…", stopped: "Yüklü değil", error: "Açılamadı", resting: "Belgeler hazırlanıyor", connecting: "Bağlanıyor…", offline: "Bağlı değil" },
   newVersion: (v) => `Yeni sürüm: ${v}`,
   restart: "Modeli yeniden başlat",
   load: "Yükle",
   loadHelp: "Sohbet ve arama modellerini belleğe yükler",
   eject: "Çıkar",
   ejectHelp: "Sohbet ve arama modellerini bellekten çıkarır",
+  connect: "Bağlan",
+  connectHelp: "Dış sunucuya bağlanır, arama modelini belleğe yükler",
+  disconnect: "Kes",
+  disconnectHelp: "Dış sunucuyla bağlantıyı keser",
   show: "Klasörde göster",
 
   setup: {
@@ -58,6 +62,7 @@ export const T = {
     placeholder: "Bir şey sorun",
     resting: "Ekran kartı belgelerinizi aramaya hazırlıyor. Yazmaya başlayınca model birkaç saniyede geri açılır.",
     unloaded: "Sohbete başlamak için modeli yükleyin.",
+    unlinked: "Sohbete başlamak için dış sunucuya bağlanın.",
     send: "Gönder",
     stop: "Durdur",
     again: "Yeniden üret",
@@ -127,6 +132,19 @@ export const T = {
     missing: "Dosya yerinde değil",
     folder: "Model klasörü",
     page: "Model sayfası",
+    remote: {
+      title: "Dış sunucu",
+      lead: "Kendi açtığınız OpenAI uyumlu sunucuyla (Polystrata, Unsloth Studio, llama-server, LM Studio…) sohbet edin. Mesajlarınız ve belgelerinizden bulunan parçalar bu sunucuya gönderilir.",
+      url: "Adres ve port",
+      key: "API anahtarı",
+      keyEmpty: "Sunucu istiyorsa, ör. sk-…",
+      keySaved: "Kayıtlı. Değiştirmek için yazın",
+      noUrl: "Adresi yazın. Örnek: 127.0.0.1:8080",
+      forget: "Anahtarı sil",
+      model: "Model",
+      ctx: "Bağlam",
+      back: "Yerel modele dön",
+    },
   },
 
   set: {

@@ -113,6 +113,24 @@ CHATTER = re.compile(
 )
 FILLER = re.compile(r"\b(ben|sen|siz|de|da|çok|ya|bugün|bilge|kağan)\b")
 
+# Konu bildirmeyen kelimeler. Yalnızca bunlardan oluşan mesaj ("devam et", "kütüphanemden bakar mısın") olduğu gibi
+# aranmaz: büyük bir kütüphanede böyle cümlelere de eşiğin üstünde benzeyen parçalar çıkıyor.
+GENERIC = set(
+    "ben benim bana beni sen senin sana seni biz bizim bize siz sizin size bu bunu bunun buna bunlar bunları bundan "
+    "şu şunu o onu onun ona onlar onları bir biraz birkaç kaç daha çok az en de da ki mi mı mu mü misin mısın musun "
+    "müsün misiniz mısınız musunuz müsünüz ve veya ile için gibi kadar ya hadi haydi evet hayır olur lütfen şey şeyi "
+    "şeyler şeyleri işte ama yani başka diğer yine tekrar yeniden önce sonra şimdi ne neler neyi nasıl neden niye "
+    "hangi var yok iyi güzel ilginç havalı vesaire falan kısa kısaca uzun detaylı ayrıntılı basit basitçe örnek "
+    "örnekler örnekle özet devam tam hepsi hepsini ilk son önceki yukarıdaki alakalı ilgili hakkında dair konu konuda "
+    "konuyu internet internette internetten internete web webde webden google googleda".split()
+)
+COMMAND = re.compile(
+    r"(anlat|açıkla|söyle|göster|bak|ara|bul|yaz|oku|özetle|listele|sırala|et|ed|ver|yap|ol|aç|ekle|düzelt|değiştir|"
+    r"kısalt|uzat|sor|cevapla|yanıtla|dene|getir|kullan|incele|araştır|iste)"
+    r"([aeıiuü]?r|y?[ae]bilir|s[ae]n[ae]|y?[ıiuü]n|m[ae]k?|[ıiuü]?yor(sun|um)?)?"
+)
+LIBRARY = re.compile(r"(kütüphane|belge|dosya|kitap|kitab|kayna[kğ]|dok[üu]man|makale|pdf|notlar)\w*")
+
 
 def lower_tr(text: str) -> str:
     return text.replace("İ", "i").replace("I", "ı").lower()
@@ -130,6 +148,20 @@ def wants_explanation(text: str) -> bool:
     """Belgeye değil konuya dair anlatım isteği ("kuantum mekaniğini anlat")."""
     text = lower_tr(text)
     return bool(EXPLAIN.search(text)) and not DOCUMENT.search(text)
+
+
+def topic(text: str) -> str:
+    """Mesajın konu bildiren kelimeleri; "kütüphanemden bakar mısın" gibi konusuz mesajda boş."""
+    words = re.findall(r"\w+", CHATTER.sub(" ", lower_tr(text)))
+    return " ".join(w for w in words if w not in GENERIC and not COMMAND.fullmatch(w) and not LIBRARY.fullmatch(w))
+
+
+def search_query(text: str, turns: list[list[dict]]) -> str:
+    """Uygulamanın başlattığı aramanın sorgusu: mesajın kendisi, konusuzsa konusu olan en son mesajın konusu."""
+    if topic(text) or is_chatter(text):
+        return text
+    earlier = (topic(turn[0]["content"]) for turn in reversed(turns))
+    return next((t for t in earlier if t), "")
 
 
 def is_chatter(text: str) -> bool:
@@ -316,17 +348,19 @@ class Agent:
                     continue
                 data = json.loads(line[6:])
                 if "error" in data:
-                    raise ValueError(data["error"].get("message", "model hatası"))
+                    error = data["error"]
+                    raise ValueError(error.get("message", "model hatası") if isinstance(error, dict) else str(error))
                 if not data.get("choices"):
                     continue
                 choice = data["choices"][0]
                 delta = choice.get("delta") or {}
-                for kind, key in (("reasoning", "reasoning_content"), ("content", "content")):
-                    if delta.get(key):
-                        written[kind] += delta[key]
-                        yield kind, delta[key]
+                thought = delta.get("reasoning_content") or delta.get("reasoning")  # ikincisi vLLM ve Ollama'nın adı
+                for kind, value in (("reasoning", thought), ("content", delta.get("content"))):
+                    if value:
+                        written[kind] += value
+                        yield kind, value
                 for c in delta.get("tool_calls") or []:
-                    call = calls.setdefault(c["index"], {"name": "", "arguments": ""})
+                    call = calls.setdefault(c.get("index", 0), {"name": "", "arguments": ""})
                     call["name"] += c.get("function", {}).get("name") or ""
                     call["arguments"] += c.get("function", {}).get("arguments") or ""
                 finish = choice.get("finish_reason") or finish
@@ -424,14 +458,18 @@ class Agent:
             return self.run_tool(name, args, user_text, sources)
 
         # uygulamanın başlattığı aramalar
-        if library_mode == "on" or (library_mode == "auto" and not is_chatter(user_text)):
-            hits = self.library.search(user_text, LIBRARY_HITS)
+        query = search_query(user_text, turns)
+        # konusuz mesajda ("devam et") otomatik mod yalnızca kütüphaneye bakılması istenmişse arar
+        wanted = query and (topic(user_text) or LIBRARY.search(lower_tr(user_text)))
+        query = query or user_text
+        if library_mode == "on" or (library_mode == "auto" and wanted and not is_chatter(user_text)):
+            hits = self.library.search(query, LIBRARY_HITS)
             if library_mode == "auto":
-                hits = [h for h in hits if self.library.relevant(user_text, h, MIN_SCORE)]
+                hits = [h for h in hits if self.library.relevant(query, h, MIN_SCORE)]
             else:  # vektörü olmayan parçanın ilgisi bilinmez, kalır
                 hits = [h for h in hits if h["score"] is None or h["score"] >= MIN_SCORE]
             if hits or library_mode == "on":
-                args = {"query": user_text}
+                args = {"query": query}
                 seen.add(call_key("search_library", args))
                 thought = "Önce kullanıcının belgelerine bakmalıyım."
                 yield from execute(
@@ -444,7 +482,7 @@ class Agent:
             if found:
                 calls = [("web_fetch", {"source": found[0]})]
             else:
-                calls = [("web_search", {"query": user_text})]
+                calls = [("web_search", {"query": query})]
             before = {s["n"] for s in sources}
             yield from execute(calls, "Bunun için internete bakmalıyım.", "", run_call)
             # arama özetlerinde çoğu zaman istenen değer (sıcaklık, fiyat) yoktur: ilk açılan sayfa da okunur

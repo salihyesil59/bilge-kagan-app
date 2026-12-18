@@ -109,7 +109,7 @@ details.card[open] > summary { margin-bottom: 8px; }
 .field label { font-weight: 500; }
 .field .help { grid-column: 1; color: var(--muted); font-size: 13px; }
 .field .value { grid-column: 2; color: var(--muted); font-size: 13px; }
-input[type=number], select { width: 100%; border: 1px solid var(--line); background: var(--bg); border-radius: 7px; padding: 5px 8px; }
+input[type=number], .remote input, select { width: 100%; border: 1px solid var(--line); background: var(--bg); border-radius: 7px; padding: 5px 8px; }
 details > summary { cursor: pointer; font-weight: 600; margin: 24px 0 8px; }
 .sticky { position: sticky; bottom: -48px; background: var(--bg); padding: 12px 0; border-top: 1px solid var(--line); }
 
@@ -164,6 +164,8 @@ details > summary { cursor: pointer; font-weight: 600; margin: 24px 0 8px; }
 .notice { display: flex; align-items: center; gap: 12px; font-size: 13.5px; color: var(--muted); margin-bottom: 8px !important; }
 .notice.off { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 8px 8px 14px; }
 .notice .grow { overflow-wrap: anywhere; }
+
+.remote { display: grid; grid-template-columns: auto minmax(0, 340px); gap: 8px 14px; align-items: center; margin: 12px 0; }
 
 /* Kaynak paneli */
 #panel { width: 380px; flex: none; border-left: 1px solid var(--line); background: var(--surface); padding: 18px; overflow-y: auto; }

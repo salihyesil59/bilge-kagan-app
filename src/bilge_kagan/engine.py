@@ -8,7 +8,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
-from bilge_kagan import hardware, llama
+from bilge_kagan import hardware, llama, remote
 from bilge_kagan.agent import Agent, explain
 from bilge_kagan.downloads import Jobs
 from bilge_kagan.library import LibraryService
@@ -38,7 +38,8 @@ class Engine:
         self.store = Store()
         self.updates = Updates(self.jobs)
         self.hw = hardware.detect()
-        self.chat = llama.Server("chat")
+        self.local = llama.Server("chat")
+        self.remote = remote.Remote()
         self.embed = llama.Server("embed")
         self.library = LibraryService(self.settings.library_dir())
         self.ctx = 0  # sohbet modelinin gerçekte açıldığı bağlam
@@ -54,6 +55,11 @@ class Engine:
         self._bulk_ok = True
         self._bulk_left = (0, 0.0)  # bekleyen parça ve bu sayının değiştiği an
         self._bulk_thread: threading.Thread | None = None
+
+    @property
+    def chat(self) -> llama.Server | remote.Remote:
+        """Sohbetin kullandığı sunucu: uygulamanın açtığı llama-server ya da kullanıcının dış sunucusu."""
+        return self.remote if self.settings["remote_on"] else self.local
 
     # -- ayarlar ---------------------------------------------------------------
 
@@ -138,7 +144,7 @@ class Engine:
         exe, env = self.runtime.command(runtime_id)
         cfg = self.config()
         model = self.models.get(cfg["chat_model"])
-        if not model["installed"]:
+        if not model["installed"] or self.settings["remote_on"]:
             subprocess.run(
                 [str(exe), "--version"], env=env, check=True, timeout=60, capture_output=True,
                 creationflags=hardware.NO_WINDOW,
@@ -210,13 +216,51 @@ class Engine:
             try:
                 exe, env = self.runtime.command()
             except FileNotFoundError as e:
-                self.chat.state, self.chat.error = "error", str(e)
+                if self.settings["remote_on"]:  # llama.cpp olmadan da sohbet edilir, kelime araması çalışır
+                    self._connect_remote()
+                else:
+                    self.chat.state, self.chat.error = "error", str(e)
                 return
             self._load_embed(exe, env, cfg)
-            if self._wanted:
+            if self._wanted and self.settings["remote_on"]:
+                self._connect_remote()
+            elif self._wanted:
                 self._load_chat(exe, env, cfg)
 
+    def _connect_remote(self) -> None:
+        self.local.stop()
+        url, model, ctx = (self.settings[k] for k in ("remote_url", "remote_model", "remote_ctx"))
+        wanted = ["remote", url, model, str(ctx)]
+        if self.remote.alive() and self._running.get("chat") == wanted:
+            return
+        self._stop.set()
+        self.notice = ""
+        try:
+            found = self.remote.connect(url, remote.load_key(), model)
+            self.ctx = found if ctx == "auto" else ctx
+            self._running["chat"] = wanted
+        except llama.ServerError as e:
+            self.remote.state, self.remote.error = "error", str(e)
+            self._running.pop("chat", None)
+
+    def use_remote(self, address: str, key: str | None) -> None:
+        """Dış sunucuya geçer. key None: kayıtlı anahtar kalır; ama başka bir adrese gönderilmez."""
+        url = remote.address(address)
+        moved = url != self.settings["remote_url"]
+        if key is not None or moved:
+            remote.save_key(key or "")
+        self._stop.set()
+        self._running.pop("chat", None)  # aynı adreste yeni anahtar da denensin
+        self.remote.stop()
+        self.settings.update({"remote_on": True, "remote_url": url, **({"remote_model": ""} if moved else {})})
+        self.start()
+
+    def use_local(self) -> None:
+        self.eject()
+        self.settings.update({"remote_on": False})
+
     def _load_chat(self, exe: Path, env: dict, cfg: dict) -> None:
+        self.remote.stop()
         model = self.models.get(cfg["chat_model"])
         if not model["installed"]:
             self.chat.stop()
@@ -276,6 +320,7 @@ class Engine:
         elif (
             left >= BULK_MIN
             and self._bulk_ok
+            and not self.settings["remote_on"]
             and library["phase"] != "indexing"
             and self.chat.state == self.embed.state == "ready"
             and now - self._active > BULK_IDLE
@@ -321,7 +366,8 @@ class Engine:
     def close_servers(self) -> None:
         self._running.clear()
         self.library.connect("", "", "")
-        self.chat.stop()
+        self.local.stop()
+        self.remote.stop()
         self.embed.stop()
 
     # -- sohbet ------------------------------------------------------------------
@@ -398,6 +444,7 @@ class Engine:
             "models": [{k: v for k, v in m.items() if k not in ("url", "sha256")} for m in self.models.all()],
             "runtime": {"active": self.runtime.active(), "installed": self.runtime.installed()},
             "chat": {"state": self.chat.state, "error": self.chat.error, "ctx": self.ctx, "notice": self.notice},
+            "remote": {"model": self.remote.model, "models": self.remote.models, "key": remote.has_key()},
             "embed": {"state": self.embed.state, "error": self.embed.error},
             "library": self.library.status(),
             "update": self.updates.info(),
@@ -410,5 +457,5 @@ class Engine:
         self._stop.set()
         self.jobs.stop_all()
         self.library.close()
-        self.chat.stop()
+        self.local.stop()
         self.embed.stop()

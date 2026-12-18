@@ -84,6 +84,13 @@ def test_question_is_answered_from_the_library(client, engine):
     assert client.get("/api/chats").json()["chats"] == []
 
 
+def test_nearly_empty_chunks_are_not_found(client, engine, monkeypatch):
+    rows = [{"id": i, "title": "t", "path": "a.md", "locator": None, "text": t, "score": 0.9}
+            for i, t in enumerate(["ii", "12 | 2026-01-01", TEXT, TEXT])]  # fmt: skip
+    monkeypatch.setattr(engine.library.lib, "search", lambda query, k, sources: rows)
+    assert [h["id"] for h in engine.library.search("x", 1)] == [2]
+
+
 def test_plain_chat_stays_plain(client, engine, monkeypatch):
     bodies, post = [], engine.chat.post
     monkeypatch.setattr(

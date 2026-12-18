@@ -120,6 +120,41 @@ def test_chatter_is_not_searched_even_if_a_document_looks_similar(web):
     assert names(events) == ["search_library"]
 
 
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("benim kütüphanemden bakar mısın", ""),
+        ("evet devam et", ""),
+        ("Biraz daha açar mısın?", ""),
+        ("peki örnek verir misin", ""),
+        ("internetten araştırır mısın", ""),
+        ("Kuantum mekaniği ile alakalı bir kaç havalı şey söyler misin", "kuantum mekaniği"),
+        ("olasılık nedir", "olasılık nedir"),
+        (
+            "açı, veri, etki, araba, bakteri, okul, yazılım, notasyon",
+            "açı veri etki araba bakteri okul yazılım notasyon",
+        ),
+    ],
+)
+def test_topic(text, expected):
+    assert A.topic(text) == expected
+
+
+def test_message_without_a_topic_searches_the_previous_topic(web):
+    def turn(text):
+        return [{"role": "user", "content": text}, {"role": "assistant", "content": "c"}]
+
+    turns = [turn("Selam nasılsın"), turn("Kuantum mekaniği ile alakalı bir şey söyler misin"), turn("devam et")]
+    library = FakeLibrary(hit(1))
+    run(FakeServer({"content": "x"}), "benim kütüphanemden bakar mısın", library, turns)
+    run(FakeServer({"content": "x"}), "biraz daha açar mısın", library, turns)  # istenmedi: aranmaz
+    run(FakeServer({"content": "x"}), "kütüphanemden bakar mısın", library, turns[:1])  # konu yok
+    run(FakeServer({"content": "x"}), "Bugün nasılsın?", library, turns)
+    assert library.queries == ["kuantum mekaniği"]
+    run(FakeServer({"content": "x"}), "biraz daha açar mısın", library, turns, library_mode="on", web_mode="on")
+    assert library.queries[1:] == ["kuantum mekaniği"] and web == [("search", "kuantum mekaniği")]
+
+
 def test_relevant_library_hits_are_given_before_the_model_answers(web):
     server = FakeServer({"content": "Cevap [1]."})
     events, done, sources = run(server, "entropi nedir", FakeLibrary(hit(7), hit(8, 0.1)))

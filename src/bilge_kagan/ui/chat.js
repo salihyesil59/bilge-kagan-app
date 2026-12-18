@@ -59,13 +59,14 @@ export class ChatView {
       if (document.activeElement !== select) select.value = state.settings[key];
     }
     const { state: s, error, notice } = state.chat;
-    const shown = [s, error, notice].join("|");
+    const remote = state.settings.remote_on;
+    const shown = [s, error, notice, remote].join("|");
     if (shown !== this.shown) { // her yenilemede çizilirse tıklama kaybolabilir
       this.shown = shown;
       const off = s === "stopped" || s === "starting" || s === "error";
       this.notice.classList.toggle("off", off);
       this.notice.replaceChildren(
-        h("span.grow" + (s === "error" ? ".error" : ""), s === "ready" ? notice : s === "resting" ? C.resting : s === "stopped" ? C.unloaded : s === "error" ? error : T.status[s]),
+        h("span.grow" + (s === "error" ? ".error" : ""), s === "ready" ? notice : s === "resting" ? C.resting : s === "stopped" ? (remote ? C.unlinked : C.unloaded) : s === "error" ? error : T.status[s]),
         off ? modelButton(this.app, state, s === "starting" ? "button.btn" : "button.btn.primary") : "");
     }
     if (s !== "resting") this.woken = false;

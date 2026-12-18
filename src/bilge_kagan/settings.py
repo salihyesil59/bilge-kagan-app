@@ -25,6 +25,11 @@ DEFAULTS: dict = {
     "presence_penalty": 1.0,
     "repeat_penalty": 1.0,  # 1.0 kalmalı: ceza </think> etiketini bastırır
     "max_tokens": 8192,
+    # dış sunucu: açıksa sohbet modeli yerine kullanılır. API anahtarı burada durmaz (bkz. remote.py)
+    "remote_on": False,
+    "remote_url": "",
+    "remote_model": "",  # boş: sunucunun ilk modeli
+    "remote_ctx": "auto",
     # embedding modeli
     "embed_model": "auto",
     "embed_device": "auto",  # auto | cpu | gpu | off
@@ -50,7 +55,9 @@ CHOICES = {
     "web_mode": {"auto", "on", "off"},
     "check_updates": {"on", "off"},
 }
-INTS = {"ctx": (2048, 131072), "gpu_layers": (0, 999), "threads": (1, 256), "embed_threads": (1, 256)}
+INTS = {
+    "ctx": (2048, 131072), "remote_ctx": (2048, 1048576), "gpu_layers": (0, 999), "threads": (1, 256), "embed_threads": (1, 256),
+}  # fmt: skip
 FLOATS = {
     "temperature": (0.0, 2.0),
     "top_p": (0.05, 1.0),

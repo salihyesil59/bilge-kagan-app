@@ -19,6 +19,7 @@ from local_library.servers.library import server as ll
 
 SUFFIXES = {".pdf", ".docx", ".md", ".txt"}
 CHECK_EVERY = 15  # saniye: klasörde değişiklik denetimi
+MIN_LETTERS = 20  # daha az harfi olan parça (sayfa numarası, "ii") her sorguya benzeyebilir, sonuçlara girmez
 SLICE = 1.0  # saniye: indeksleme bu aralıklarla aramalara yol verir
 
 
@@ -192,7 +193,8 @@ class LibraryService:
         """Bulunan parçalar: id, title, path, page (PDF sayfası ya da None), text, score (kosinüs ya da None)."""
         lib = self._open()
         with self.lock:
-            hits = lib.search(query, k=k, sources="library")
+            hits = lib.search(query, k=2 * k, sources="library")
+        hits = [h for h in hits if len(re.findall(r"[^\W\d_]", h["text"])) >= MIN_LETTERS][:k]
         return [
             {
                 "id": h["id"],
