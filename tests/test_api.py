@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import subprocess
+import sys
 import time
 
 import fake_llama
@@ -125,7 +127,7 @@ def test_missing_server_file_is_reported(engine, home):
     engine.close_servers()
     engine.load()
     wait(lambda: engine.chat.state == "error")
-    assert "antivirüs" in engine.chat.error
+    assert "dosyaları eksik" in engine.chat.error
     assert engine.state()["runtime"]["active"]["ok"] is False
 
 
@@ -194,3 +196,37 @@ def test_large_library_is_embedded_on_the_gpu_while_the_chat_is_idle(home, tmp_p
     e.close()
     e.library._thread.join(5)
     e.library.lib.conn.close()
+
+
+def test_server_killed_from_outside_is_noticed(home):
+    """Dışarıdan sonlandırılan sunucu "hazır" görünmeye devam etmemeli."""
+    server = llama.Server("embed")
+    server.proc = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    server.state = "ready"
+    assert not server.crashed()
+    server.proc.kill()
+    server.proc.wait(10)
+    assert server.crashed() and server.state == "error" and "kapandı" in server.error
+    server.stop()
+    assert server.state == "stopped" and not server.crashed()
+
+
+def test_downloaded_files_are_shown_in_explorer(client, engine, monkeypatch):
+    opened = []
+    monkeypatch.setattr(api.subprocess, "Popen", opened.append)
+    monkeypatch.setattr(api.os, "startfile", lambda path: opened.append(str(path)))
+    model = next(m for m in engine.models.all() if m["installed"])
+    assert client.post("/api/show", json={"model": model["id"]}).status_code == 200
+    assert opened.pop() == f'explorer.exe /select,"{model["path"]}"'
+    missing = next(m for m in engine.models.all() if not m["installed"])
+    assert client.post("/api/show", json={"model": missing["id"]}).status_code == 400
+    assert client.post("/api/show", json={}).status_code == 200
+    assert opened.pop().startswith(client.get("/api/state").json()["runtime_dir"])
+
+
+def test_model_tried_with_a_new_runtime_is_not_loaded_twice(client, engine, monkeypatch):
+    starts, start = [], llama.Server.start
+    monkeypatch.setattr(llama.Server, "start", lambda self, *a: starts.append(self.name) or start(self, *a))
+    engine._check_runtime("b13435-cpu")
+    engine._load()
+    assert starts == ["chat"] and engine.ctx and engine.chat.state == "ready"

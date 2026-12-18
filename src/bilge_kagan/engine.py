@@ -137,11 +137,20 @@ class Engine:
     def _try_chat(self, exe: Path, env: dict, model: str, cfg: dict) -> None:
         with self._loading:
             self._running.pop("chat", None)
-            llama.start_chat(self.chat, exe, env, model, cfg)
+            self._start_chat(exe, env, model, cfg)
             with self.chat.post("/v1/chat/completions", {
                 "messages": [{"role": "user", "content": "Merhaba"}], "max_tokens": 8,
             }, timeout=120) as r:  # fmt: skip
                 r.read()
+            # deneme başarılı: kurulum bitince çağrılan load() aynı modeli yeniden açmasın
+            self._running["chat"] = [str(exe), *llama.chat_args(model, cfg, cfg["ctx"])]
+
+    def _start_chat(self, exe: Path, env: dict, model: str, cfg: dict) -> None:
+        self.notice = ""
+        self.ctx = llama.start_chat(self.chat, exe, env, model, cfg)
+        self._active = time.monotonic()
+        if self.ctx < cfg["ctx"]:
+            self.notice = f"Bellek yetmediği için bağlam {cfg['ctx']} yerine {self.ctx} token ile açıldı."
 
     def rollback(self) -> None:
         self.runtime.activate(self.settings["runtime_previous"])
@@ -181,13 +190,9 @@ class Engine:
         if self.chat.alive() and self._running.get("chat") == wanted:
             return
         self._stop.set()  # süren cevap varsa bitsin
-        self.notice = ""
         try:
-            self.ctx = llama.start_chat(self.chat, exe, env, model["path"], cfg)
+            self._start_chat(exe, env, model["path"], cfg)
             self._running["chat"] = wanted
-            self._active = time.monotonic()
-            if self.ctx < cfg["ctx"]:
-                self.notice = f"Bellek yetmediği için bağlam {cfg['ctx']} yerine {self.ctx} token ile açıldı."
         except (llama.ServerError, OSError):
             self._running.pop("chat", None)  # hata sunucunun durumunda; arayüz gösterir
 
@@ -214,6 +219,9 @@ class Engine:
     def _bulk_loop(self) -> None:
         while not self._closed:
             time.sleep(BULK_CHECK)
+            self.chat.crashed()
+            if self.embed.crashed():
+                self.library.connect("", "", "")  # kelime araması çalışmaya devam eder
             self._bulk_step()
 
     def _bulk_step(self) -> None:
@@ -290,7 +298,7 @@ class Engine:
             self.library.hold.set()
             self._end_bulk()
             if self.chat.state != "ready" or not self.chat.alive():
-                if self.chat.state == "ready":  # sunucu kendiliğinden kapanmış
+                if self.chat.proc and not self.chat.alive():  # sunucu kendiliğinden kapanmış
                     self._running.pop("chat", None)
                     self.load()
                     raise Busy("Model kapanmış, yeniden açılıyor. Birazdan tekrar deneyin.")
@@ -350,6 +358,7 @@ class Engine:
             "library": self.library.status(),
             "update": self.updates.info(),
             "models_dir": str(self.settings.models_dir()),
+            "runtime_dir": str(self.runtime.root),
         }
 
     def close(self) -> None:

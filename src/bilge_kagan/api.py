@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import subprocess
 import webbrowser
 from collections.abc import Callable
 from pathlib import Path
@@ -119,6 +120,20 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
 
     def open_logs(body, request):
         os.startfile(home() / "logs")
+
+    def show(body, request):
+        """İndirilenleri Dosya Gezgini'nde gösterir: {"model": kimlik} dosyayı seçili açar, {} llama.cpp klasörünü."""
+        if "model" in body:
+            path = Path(engine.models.get(body["model"])["path"])
+            if not path.is_file():
+                path = path.with_name(path.name + ".part")  # yarım kalan indirme
+            if not path.is_file():
+                raise ValueError("Dosya bulunamadı.")
+            subprocess.Popen(f'explorer.exe /select,"{path}"')
+        else:
+            active = engine.runtime.active()
+            folder = engine.runtime.root / (active["id"] if active else "")
+            os.startfile(folder if folder.is_dir() else engine.runtime.root)
 
     # -- modeller ve llama.cpp -----------------------------------------------
 
@@ -254,6 +269,7 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
             post("/api/folder", choose_folder),
             post("/api/restart", restart),
             post("/api/logs", open_logs),
+            post("/api/show", show),
             post("/api/models/add", add_local),
             post("/api/models/{id}/{action}", model),
             post("/api/runtime/{action}", runtime),

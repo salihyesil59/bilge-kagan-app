@@ -122,9 +122,7 @@ class Runtime:
             folder = self.root / (runtime_id or self.settings["runtime"] or "yok")
         exe = find(folder, EXE)
         if not exe:
-            raise FileNotFoundError(
-                "llama.cpp dosyaları eksik; antivirüs yazılımı silmiş olabilir. Ayarlar sayfasındaki llama.cpp bölümünden onarın."
-            )
+            raise FileNotFoundError("llama.cpp dosyaları eksik. Ayarlar sayfasındaki llama.cpp bölümünden onarın.")
         env = dict(os.environ)
         if folder == Path(EXTERNAL):
             return exe, env

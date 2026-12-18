@@ -61,18 +61,19 @@ export function setupPage() {
 
 export function libraryPage() {
   const L = T.lib;
-  const info = live(h("div"), (s) => [s.library, s.config, s.chat.state], (state) => {
+  const info = live(h("div"), (s) => [s.library, s.config, s.chat.state, s.embed], (state) => {
     const l = state.library;
     const bar = (d, t) => h("div.bar", h("i", { style: `width:${t ? (100 * d) / t : 0}%` }));
     let status;
     if (l.phase === "indexing") status = [h("div", L.indexing(num(l.done), num(l.total), l.name)), bar(l.done, l.total)];
     else if (state.config.embed_device === "off") status = h("div.muted", L.embedOff);
+    else if (state.embed.state === "error") status = [h("div.error", state.embed.error), h("button.link", { onclick: act(() => api("restart", {})) }, T.restart)];
     else if (l.embedded < l.chunks) status = [h("div", L.embedding(num(l.embedded), num(l.chunks))), bar(l.embedded, l.chunks), h("div.small.muted", [l.eta && L.left(l.eta), L.embeddingHelp, state.config.embed_bulk && state.chat.state === "ready" && l.chunks - l.embedded >= 300 && L.bulkSoon].filter(Boolean).join(" "))];
     else status = l.files ? h("div.ok", L.upToDate) : null;
     const list = (title, help, files) => files.length
       ? h("details", h("summary", `${title} (${files.length})`), help && h("p.small.muted", help), h("ul.files.small", files.map((f) => h("li", f))))
       : null;
-    return [h("div.card", h("div.row", h("strong.grow", l.dir), h("span.muted", L.summary(num(l.files), num(l.chunks)))), status),
+    return [h("div.card", h("div.row", h("strong.grow", { style: "overflow-wrap:anywhere" }, l.dir), h("span.muted", L.summary(num(l.files), num(l.chunks)))), status),
       l.error && h("p.error", l.error), list(L.textless, L.textlessHelp, l.textless), list(L.failed, "", l.failed)];
   });
   const over = (on) => (e) => {
@@ -122,6 +123,7 @@ export function modelsPage() {
       if (running) buttons.push(h("button.btn", { onclick: call(m, "pause") }, M.pause));
       else if (!m.installed && !m.local) buttons.push(h("button.btn.primary", { onclick: call(m, "download") }, m.partial ? M.resume : M.download));
       if (m.installed && !active) buttons.push(h("button.btn", { onclick: call(m, "use") }, M.use));
+      if (m.installed || m.partial) buttons.push(h("button.btn", { onclick: act(() => api("show", { model: m.id })) }, T.show));
       if (!running && !active && (m.installed || m.partial || m.local)) {
         buttons.push(h("button.btn.danger", { onclick: act(async () => {
           if (m.local || confirm(M.confirm(modelName(m)))) await api(`models/${m.id}/delete`, {});
@@ -230,6 +232,8 @@ export function settingsPage(app) {
     const before = installed.find((r) => r.id === state.settings.runtime_previous && r.ok);
     const body = [h("div", active ? S.runtime(active.name, active.tag) : S.runtimeNone)];
     if (active && !active.ok) body.push(h("p.error", S.runtimeBroken));
+    body.push(h("div.small.muted", { style: "overflow-wrap:anywhere" }, `${S.runtimeFolder}: ${state.runtime_dir} `,
+      h("button.link", { onclick: act(() => api("show", {})) }, T.show)));
     if (j && (j.state === "running" || j.error)) body.push(progress(j));
     if (j?.state === "running") body.push(h("button.btn", { onclick: call("pause") }, T.setup.pause));
     else {

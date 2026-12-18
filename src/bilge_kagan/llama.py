@@ -95,6 +95,14 @@ class Server:
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
+    def crashed(self) -> bool:
+        """Hazırken kendiliğinden kapandıysa durumu hataya çevirir. stop() önce proc'u bıraktığı için karışmaz."""
+        proc = self.proc
+        if self.state != "ready" or proc is None or proc.poll() is None:
+            return False
+        self.state, self.error = "error", "Model sunucusu beklenmedik biçimde kapandı."
+        return True
+
     def start(self, exe: Path, env: dict[str, str], args: list[str]) -> None:
         with self.lock:
             self.stop()

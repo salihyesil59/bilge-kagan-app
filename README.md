@@ -31,6 +31,11 @@ Windows 10/11 · MIT lisansı · Telemetri yok
 
 Kurulum dosyası imzalı olmadığı için Windows "tanınmayan uygulama" uyarısı gösterebilir.
 
+> [!TIP]
+> **"llama.cpp dosyaları eksik" uyarısı görürseniz:** Antivirüs yazılımları, yeni yayımlanan bir llama.cpp sürümünü henüz tanımadığı için `llama-server.exe` dosyasını silebilir. Bu her sürümde olmaz; örneğin b13435 sürümünde Kaspersky ile görüldü. Uygulama dosyaları llama.cpp'nin resmî GitHub sayfasından indirir ve SHA-256 özetlerini doğrular.
+>
+> Önce antivirüsünüzün raporuna bakın. Dosyaya güveniyorsanız Ayarlar > llama.cpp bölümünde yolu yazan klasöre izin verin, sonra **Onar**'a basın. İzin vermek istemezseniz birkaç gün sonra yeniden deneyebilirsiniz.
+
 ## Hangi bilgisayarda çalışır?
 
 Uygulama seçimi kendisi yapar; tablo fikir vermek içindir.
@@ -44,7 +49,7 @@ Uygulama seçimi kendisi yapar; tablo fikir vermek içindir.
 
 Ekran kartı yetmezse model işlemcide çalışır, ama belirgin biçimde yavaşlar. NVIDIA'da CUDA, AMD ve Intel'de Vulkan kullanılır; ROCm ve yalnız işlemci seçenekleri Ayarlar'dadır.
 
-Şimdiye kadar RTX 4060 (8 GB) üzerinde CUDA ile denendi: saniyede yaklaşık 43 token. Diğer donanımlardan gelecek [geri bildirimler](https://github.com/salihyesil59/bilge-kagan-app/issues) çok işe yarar.
+Şimdiye kadar tek bir bilgisayarda (RTX 4060, 8 GB) CUDA, Vulkan ve yalnız işlemciyle denendi; CUDA'da saniyede yaklaşık 43 token yazıyor. AMD ve Intel kartlarda henüz denenmedi; diğer donanımlardan gelecek [geri bildirimler](https://github.com/salihyesil59/bilge-kagan-app/issues) çok işe yarar.
 
 ![Modeller sayfası](docs/modeller.png)
 

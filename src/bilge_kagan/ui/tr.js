@@ -18,6 +18,7 @@ export const T = {
   status: { ready: "Model hazır", starting: "Model açılıyor…", stopped: "Model kapalı", error: "Model açılamadı", resting: "Belgeler hazırlanıyor" },
   newVersion: (v) => `Yeni sürüm: ${v}`,
   restart: "Modeli yeniden başlat",
+  show: "Klasörde göster",
 
   setup: {
     lead: "Kendi belgelerinizde ve internette arama yapan, bilgisayarınızda çalışan Türkçe asistan.",
@@ -159,8 +160,8 @@ export const T = {
     },
     runtime: (n, t) => `Kurulu: ${n}, sürüm ${t}`,
     runtimeNone: "Kurulu değil",
-    runtimeBroken:
-      "llama.cpp dosyaları eksik. Antivirüs yazılımınız silmiş olabilir: önce onun raporuna bakın, güveniyorsanız uygulamanın klasörüne izin verin, sonra onarın.",
+    runtimeBroken: "llama.cpp dosyaları eksik.",
+    runtimeFolder: "Klasör",
     switchTo: (n) => `${n} paketini kur`,
     update: "En yeni sürüme güncelle",
     repair: "Onar",
