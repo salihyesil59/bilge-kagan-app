@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from bilge_kagan import hardware, llama, remote
-from bilge_kagan.agent import Agent, explain
+from bilge_kagan.agent import Agent, explain, wants_summary
 from bilge_kagan.downloads import Jobs
 from bilge_kagan.library import LibraryService
 from bilge_kagan.models import Models
@@ -42,7 +42,7 @@ class Engine:
         self.local = llama.Server("chat")
         self.remote = remote.Remote()
         self.embed = llama.Server("embed")
-        self.library = LibraryService(self.settings.library_dir())
+        self.library = LibraryService(self.settings.library_dir(), lambda: self.settings["ocr"] == "on")
         self.ctx = 0  # sohbet modelinin gerçekte açıldığı bağlam
         self.notice = ""
         self._wanted = False  # modelleri kullanıcı yükler; açılışta yüklenmez
@@ -79,6 +79,8 @@ class Engine:
         if "library_dir" in changes:
             self.library.change_folder(self.settings.library_dir())
             self._running.pop("embed", None)
+        if "ocr" in changes:
+            self.library.wake()
         self.load()
 
     # -- kurulum ---------------------------------------------------------------
@@ -134,7 +136,8 @@ class Engine:
         self.load()
 
     def install_runtime(self, latest: bool) -> None:
-        """Test edilmiş (onarım, backend değişimi) ya da en yeni llama.cpp'yi kurar ve dener."""
+        """Test edilmiş (onarım, backend değişimi) ya da en yeni llama.cpp'yi kurar. Model yüklüyse yeni sürümle yeniden
+        açılır, değilse yüklenmez."""
         active = self.runtime.active()
         if active and not active["ok"]:  # onarımda eksik dosyaların yerine yazılacak
             self.close_servers()
@@ -142,35 +145,20 @@ class Engine:
 
         def finish() -> None:
             job.thread.join()
+            with self._answering:  # süren cevap yarıda kesilmesin
+                pass
             if not self._closed:
                 self.load()
 
         threading.Thread(target=finish, name="runtime-finish", daemon=True).start()
 
     def _check_runtime(self, runtime_id: str) -> None:
+        """Yeni sürüm açılıyor mu? Model yüklenmez: modelleri yalnızca kullanıcı yükler."""
         exe, env = self.runtime.command(runtime_id)
-        cfg = self.config()
-        model = self.models.get(cfg["chat_model"])
-        if not model["installed"] or self.settings["remote_on"]:
-            subprocess.run(
-                [str(exe), "--version"], env=env, check=True, timeout=60, capture_output=True,
-                creationflags=hardware.NO_WINDOW,
-            )  # fmt: skip
-            return
-        with self._answering:
-            self._end_bulk()
-            self._try_chat(exe, env, model["path"], cfg)
-
-    def _try_chat(self, exe: Path, env: dict, model: str, cfg: dict) -> None:
-        with self._loading:
-            self._running.pop("chat", None)
-            self._start_chat(exe, env, model, cfg)
-            with self.chat.post("/v1/chat/completions", {
-                "messages": [{"role": "user", "content": "Merhaba"}], "max_tokens": 8,
-            }, timeout=120) as r:  # fmt: skip
-                r.read()
-            # deneme başarılı: kurulum bitince çağrılan load() aynı modeli yeniden açmasın
-            self._running["chat"] = [str(exe), *llama.chat_args(model, cfg, cfg["ctx"])]
+        subprocess.run(
+            [str(exe), "--version"], env=env, check=True, timeout=60, capture_output=True,
+            creationflags=hardware.NO_WINDOW,
+        )  # fmt: skip
 
     def _start_chat(self, exe: Path, env: dict, model: str, cfg: dict) -> None:
         self.notice = ""
@@ -253,7 +241,7 @@ class Engine:
                 self._bulk_thread = threading.Thread(target=self._bulk_loop, name="bulk", daemon=True)
                 self._bulk_thread.start()
             if not self._wanted:
-                self.close_servers()  # llama.cpp denemesinden açık kalmış olabilir
+                self.close_servers()
                 return
             cfg = self.config()
             try:
@@ -415,8 +403,9 @@ class Engine:
 
     # -- sohbet ------------------------------------------------------------------
 
-    def answer(self, chat_id: int, text: str) -> Iterator[dict]:
-        """Mesajı kaydeder, cevabı olay olay üretir ve sonunda onu da kaydeder."""
+    @contextmanager
+    def _talking(self) -> Iterator[None]:
+        """Model tek bir işe ayrılır; hazır değilse nedeni Busy ile bildirilir."""
         while not self._answering.acquire(timeout=0.1):  # modeller yer değiştiriyorsa bitmesi beklenir
             if self._writing:
                 raise Busy("Bir cevap hâlâ yazılıyor.")
@@ -433,13 +422,60 @@ class Engine:
                     raise Busy("Model kapanmış, yeniden açılıyor. Birazdan tekrar deneyin.")
                 raise Busy(self.chat.error or "Model henüz hazır değil.")
             self._stop.clear()
+            yield
+        finally:
+            self._active = time.monotonic()
+            self.library.hold.clear()
+            self.library.wake()
+            self._writing = False
+            self._answering.release()
+
+    def _agent(self, docs: list[str]) -> Agent:
+        model = self.remote.model if self.settings["remote_on"] else self.config()["chat_model"]
+        return Agent(self.chat, self.library, self.settings, self.ctx, docs, self.store, model)
+
+    def make_cards(self, docs: list[str], count: int, deck_id: int | None = None) -> Iterator[dict]:
+        """Belgelerden bilgi kartı hazırlar; kartlar çıktıkça kaydedilir. deck_id verilirse o desteye eklenir."""
+        with self._talking():
+            deck = self.store.deck(deck_id) if deck_id else {"docs": docs, "cards": []}
+            made = 0
+            try:
+                for event in self._agent(deck["docs"]).cards(count, deck["cards"], self._stop):
+                    if event["type"] == "card":
+                        if not deck_id:
+                            more = f" ve {len(docs) - 1} belge" if len(docs) > 1 else ""
+                            deck_id = self.store.add_deck(Path(docs[0]).stem + more, docs)
+                        self.store.add_card(deck_id, event["question"], event["answer"], event["source"])
+                        made += 1
+                    else:
+                        yield event
+                if not made and not self._stop.is_set():
+                    yield {"type": "error", "text": "Bu belgeden yeni kart çıkaramadım."}
+            except Exception as e:  # ağ, model ya da kütüphane hatası: çıkan kartlar kalır, neden gösterilir
+                yield {"type": "error", "text": explain(e)}
+            if deck_id:
+                yield {"type": "deck", "id": deck_id, "made": made}
+
+    def answer(self, chat_id: int, text: str, again: bool = False) -> Iterator[dict]:
+        """Mesajı kaydeder, cevabı olay olay üretir ve sonunda onu da kaydeder. again: son sorunun ve cevabının yerine
+        geçer; text boşsa soru aynı kalır."""
+        with self._talking():
+            if again:  # model hazır değilse son mesaj silinmemiş olsun diye burada
+                text = text or self.store.last_question(chat_id)
+                self.store.drop_last_answer(chat_id)
+            if not text:
+                raise Busy("Boş mesaj gönderilemez.")
             turns, sources = self.store.history(chat_id)
             before = {s["n"] for s in sources}
             self.store.add(chat_id, "user", text)
-            agent = Agent(self.chat, self.library, self.settings, self.ctx)
+            plain = self.store.is_plain(chat_id)
+            docs = [] if plain else self.store.docs(chat_id)
+            agent = self._agent(docs)
             steps: dict[str, dict] = {}
-            if self.store.is_plain(chat_id):
+            if plain:
                 events = agent.run_plain(turns, text, self._stop)
+            elif docs and wants_summary(text):
+                events = agent.summarize(text, sources, self._stop)
             else:
                 events = agent.run(turns, text, sources, self._stop)
             try:
@@ -465,12 +501,6 @@ class Engine:
                 message = explain(e)
                 self.store.add(chat_id, "assistant", "", {"error": message, "steps": list(steps.values())})
                 yield {"type": "error", "text": message}
-        finally:
-            self._active = time.monotonic()
-            self.library.hold.clear()
-            self.library.wake()
-            self._writing = False
-            self._answering.release()
 
     def stop_answer(self) -> None:
         self._stop.set()

@@ -41,6 +41,8 @@ DEFAULTS: dict = {
     # sohbet
     "library_mode": "auto",  # auto | on | off
     "web_mode": "auto",
+    "ocr": "on",  # taranmış PDF'lerin metni arka planda tanınsın: on | off
+    "instructions": "",  # kullanıcının kalıcı notu; sistem mesajına eklenir
     "check_updates": "on",  # açılışta uygulamanın yeni sürümüne bak: on | off
     "model_updates": "notify",  # açılışta Hugging Face'e bak: notify (haber ver) | install (kendiliğinden kur) | off
     "local_models": [],  # [{"id", "path", "name"}]
@@ -49,6 +51,7 @@ DEFAULTS: dict = {
     "model_latest": {},  # Hugging Face'te en son görülen sürümler: {id: {"size", "sha256", "url", "base"}}
 }
 
+MAX_INSTRUCTIONS = 2000  # karakter: her mesajda bağlamdan yer kaplar
 CHOICES = {
     "kv_type": {"auto", "f16", "q8_0", "q4_0"},
     "flash_attn": {"auto", "on", "off"},
@@ -56,6 +59,7 @@ CHOICES = {
     "backend": {"auto", "cuda", "vulkan", "rocm", "cpu"},
     "library_mode": {"auto", "on", "off"},
     "web_mode": {"auto", "on", "off"},
+    "ocr": {"on", "off"},
     "check_updates": {"on", "off"},
     "model_updates": {"notify", "install", "off"},
 }
@@ -90,6 +94,10 @@ def validate(key: str, value):
         if not low <= float(value) <= high:
             raise ValueError(f"{key}: {low} ile {high} arasında olmalı")
         return float(value)
+    if key == "instructions":
+        if not isinstance(value, str) or len(value) > MAX_INSTRUCTIONS:
+            raise ValueError(f"Kişisel talimat en çok {MAX_INSTRUCTIONS} karakter olabilir.")
+        return value.strip()
     if key == "max_tokens":
         return max(256, min(int(value), 32768))
     if not isinstance(value, type(DEFAULTS[key])):

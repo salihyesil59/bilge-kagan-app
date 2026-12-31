@@ -78,6 +78,8 @@ def free_port() -> int:
 class Server:
     """Bir llama-server. start, sunucu hazır olana kadar bekler."""
 
+    prefill = True  # son mesaj asistanınsa cevap onun devamı olarak yazılır
+
     def __init__(self, name: str):
         self.name = name
         self.key = secrets.token_urlsafe(24)

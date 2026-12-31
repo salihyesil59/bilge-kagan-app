@@ -1,6 +1,6 @@
 import { copy, render } from "./markdown.js";
 import { T } from "./tr.js";
-import { act, api, h, modelButton, openUrl, toast } from "./util.js";
+import { act, api, docList, h, icon, modelButton, openUrl, toast } from "./util.js";
 
 const C = T.chat;
 
@@ -10,6 +10,8 @@ export class ChatView {
     this.app = app;
     this.id = null;
     this.plain = false; // düz sohbet: araç ve sistem mesajı yok
+    this.docs = []; // sohbetin sınırlandığı belgeler; boşsa bütün kütüphane
+    this.editing = false; // yazı kutusundaki metin son sorunun yerine geçecek
     this.busy = false;
     this.log = h("div", { id: "log" });
     this.notice = h("div.notice");
@@ -26,7 +28,7 @@ export class ChatView {
         if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
           e.preventDefault();
           this.send();
-        }
+        } else if (e.key === "Escape" && this.editing) this.stopEdit(true);
       },
     });
     this.button = h("button.btn.primary.right", { onclick: () => (this.busy ? this.stop() : this.send()) }, C.send);
@@ -38,11 +40,17 @@ export class ChatView {
       h("label.mode", T.library, this.modes.library_mode),
       h("label.mode", C.web, this.modes.web_mode),
     ];
+    this.pick = h("button.link.small", { title: C.docsHelp, onclick: act(() => this.pickDocs()) }, C.docs);
+    this.prompts = h("button.link.small", { title: C.promptsHelp, onclick: act(() => this.pickPrompt()) }, C.prompts);
+    this.docRow = h("div.docs", { hidden: true });
+    this.editRow = h("div.notice", { hidden: true }, h("span.grow", C.editing), h("button.link.small", { onclick: () => this.stopEdit(true) }, T.cancel));
     this.plainNote = h("span.mode", { title: C.plainHelp, hidden: true }, C.plainNote);
     this.root = [
       this.log,
-      h("div", { id: "composer" }, this.notice, h("div.box", this.input, h("div.row",
+      h("div", { id: "composer" }, this.notice, this.editRow, h("div.box", this.docRow, this.input, h("div.row",
         this.modeRow,
+        this.pick,
+        this.prompts,
         this.plainNote,
         this.button))),
     ];
@@ -71,28 +79,139 @@ export class ChatView {
     }
     if (s !== "resting") this.woken = false;
     this.button.disabled = !this.busy && s !== "ready" && s !== "resting";
-    if (this.hello) this.hello.textContent = this.plain ? C.helloPlain : state.library.files ? C.helloLibrary(state.library.files) : C.helloEmpty;
+    if (this.hello) this.hello.textContent = this.plain ? C.helloPlain : this.docs.length ? C.helloDocs : state.library.files ? C.helloLibrary(state.library.files) : C.helloEmpty;
   }
 
   setPlain(plain) {
     this.plain = plain;
     for (const label of this.modeRow) label.hidden = plain;
+    this.pick.hidden = plain;
     this.plainNote.hidden = !plain;
+  }
+
+  // Sohbeti belgelerle sınırlar; kayıtlı sohbette seçim de kaydedilir
+  setDocs(docs) {
+    this.docs = docs;
+    this.drawDocs();
+    if (this.hello) this.update(this.app.state);
+    if (this.id) api("chats/" + this.id, { docs }, "PATCH").catch((e) => toast(e.message));
+  }
+
+  drawDocs() {
+    const { docs, busy } = this;
+    this.docRow.hidden = !docs.length;
+    this.modeRow[0].hidden = this.plain || docs.length > 0; // belge seçiliyken her zaman onlarda aranır
+    this.pick.disabled = busy;
+    this.docRow.replaceChildren(
+      ...docs.map((d) => h("span.chip", { title: d }, h("span", d.split("/").pop()),
+        h("button.icon", { title: C.dropDoc(d), "aria-label": C.dropDoc(d), disabled: busy, onclick: () => this.setDocs(docs.filter((x) => x !== d)) }, icon("close")))),
+      h("button.btn.mini", { title: C.summarizeHelp, disabled: busy, onclick: () => this.send(false, C.summaryText(docs.length)) }, C.summarize),
+      h("button.btn.mini", { title: T.cards.makeHelp, disabled: busy, onclick: () => this.app.makeCards(docs) }, T.cards.make));
+  }
+
+  async pickDocs() {
+    const [{ files }, saved] = await Promise.all([api("library/files"), api("saved/collection")]);
+    const paths = new Set(files.map((f) => f.path));
+    const chosen = new Set(this.docs);
+    const apply = () => this.setDocs([...chosen]);
+    let collections = saved.items;
+    const name = h("input.grow", { placeholder: C.collectionName, "aria-label": C.collectionName, maxLength: 80, onkeydown: (e) => e.key === "Enter" && store.click() });
+    const store = h("button.btn", { onclick: act(async () => {
+      collections = (await api("saved/collection", { name: name.value, docs: [...chosen] })).items;
+      name.value = "";
+      draw();
+    }) }, T.save);
+    const use = (c) => {
+      if (this.busy) return;
+      const docs = c.data.filter((d) => paths.has(d)); // silinen belgeler atlanır
+      if (!docs.length) return toast(C.collectionGone);
+      chosen.clear();
+      docs.forEach((d) => chosen.add(d));
+      apply();
+      draw();
+    };
+    const draw = () => {
+      files.sort((a, b) => chosen.has(b.path) - chosen.has(a.path)); // seçililer üstte; sıralama kararlıdır
+      openPanel(C.docs,
+        h("p.small.muted", C.docsLead),
+        collections.length ? h("div.docs", { "aria-label": C.collections }, collections.map((c) => h("span.chip",
+          h("button", { title: c.data.join("\n"), onclick: () => use(c) }, `${c.name} (${c.data.length})`),
+          forget("collection", c.name, (items) => { collections = items; draw(); })))) : "",
+        h("button.link.small", { onclick: () => { if (this.busy) return; chosen.clear(); apply(); draw(); } }, C.docsClear),
+        ...docList(files, (f) => h("label.doc", h("input", {
+          type: "checkbox", checked: chosen.has(f.path),
+          onchange: (e) => {
+            if (this.busy) return (e.target.checked = chosen.has(f.path)); // cevap yazılırken seçim değişmez
+            chosen[e.target.checked ? "add" : "delete"](f.path);
+            saveRow.hidden = !chosen.size;
+            apply();
+          },
+        }), h("span.grow", f.path))),
+        saveRow);
+      saveRow.hidden = !chosen.size;
+    };
+    const saveRow = h("div.row.saverow", name, store);
+    draw();
+  }
+
+  async pickPrompt() {
+    let { items } = await api("saved/prompt");
+    const name = h("input", { placeholder: C.promptName, "aria-label": C.promptName, maxLength: 80 });
+    const text = h("textarea", { placeholder: C.promptText, "aria-label": C.promptText, rows: 4, value: this.input.value });
+    const use = (p) => {
+      const typed = this.input.value.trim();
+      this.input.value = p.data + (typed && !p.data.includes(typed) ? (/\s$/.test(p.data) ? "" : " ") + typed : "");
+      this.grow();
+      this.input.focus();
+    };
+    const row = (p, own) => h("div.doc", h("button.prompt.grow", { onclick: () => use(p) }, h("strong", p.name), h("span.small.muted", p.data)),
+      own && forget("prompt", p.name, (left) => { items = left; draw(); }));
+    const draw = () => openPanel(C.prompts, h("p.small.muted", C.promptsLead),
+      h("div.doclist", items.map((p) => row(p, true)), C.promptDefaults.map((p) => row(p))),
+      h("h2", C.promptNew), h("div.newprompt", name, text, h("button.btn", { onclick: act(async () => {
+        ({ items } = await api("saved/prompt", { name: name.value, text: text.value }));
+        name.value = text.value = "";
+        draw();
+      }) }, T.save)));
+    draw();
+  }
+
+  startEdit() {
+    const asked = [...this.log.querySelectorAll(".user")].pop();
+    if (!asked || this.busy) return;
+    this.editing = true;
+    this.editRow.hidden = false;
+    this.input.value = asked.textContent;
+    this.grow();
+    this.input.focus();
+  }
+
+  stopEdit(clear) {
+    if (!this.editing) return;
+    this.editing = false;
+    this.editRow.hidden = true;
+    if (clear) this.input.value = "";
+    this.grow();
   }
 
   async open(id, plain = false) {
     this.id = id;
     this.hello = null;
+    this.stopEdit(true);
     this.log.replaceChildren();
     if (!id) {
       this.setPlain(plain);
+      this.docs = [];
+      this.drawDocs();
       this.hello = h("p.muted");
       this.log.append(h("div.empty", h("div.rune", { lang: "otk" }, T.rune), h("h1", C.hello), this.hello,
         h("p.small.muted", C.aiNote)));
     } else {
-      const { messages, plain } = await api("chats/" + id);
+      const { messages, plain, docs } = await api("chats/" + id);
       if (this.id !== id) return;
       this.setPlain(plain);
+      this.docs = docs;
+      this.drawDocs();
       for (const m of messages) {
         if (m.role === "user") this.addUser(m.content);
         else {
@@ -114,18 +233,25 @@ export class ChatView {
   showAgain() {
     this.log.querySelectorAll(".again").forEach((b) => b.remove());
     const last = this.log.lastElementChild?.querySelector(".actions");
-    if (last) last.append(h("button.icon.again", { onclick: () => this.send(true) }, C.again));
+    if (last) last.append(
+      h("button.icon.again", { onclick: () => this.send(true) }, C.again),
+      h("button.icon.again", { onclick: () => this.startEdit() }, C.edit));
   }
 
-  async send(again = false) {
-    const text = this.input.value.trim();
+  // again: son soruyu yeniden sorar. preset: yazı kutusundaki yerine gönderilecek metin
+  async send(again = false, preset) {
+    const text = again ? "" : preset ?? this.input.value.trim();
     if (this.busy || this.button.disabled || (!again && !text)) return;
-    if (again) this.log.lastElementChild.remove();
-    else {
+    const edited = this.editing && !again && !preset;
+    const replace = again || edited; // sunucudaki son soru ve cevap silinir
+    if (replace) this.log.lastElementChild.remove();
+    if (edited) this.log.lastElementChild.remove();
+    this.stopEdit(!edited);
+    if (!again) {
       if (!this.id) this.log.replaceChildren();
       this.hello = null;
       this.addUser(text);
-      this.input.value = "";
+      if (!preset) this.input.value = "";
       this.grow();
     }
     const answer = new Answer(this);
@@ -134,7 +260,7 @@ export class ChatView {
     this.log.scrollTop = this.log.scrollHeight;
     const started = this.id;
     try {
-      const r = await fetch("/api/ask", { method: "POST", body: JSON.stringify({ chat: this.id, text, again, plain: this.plain }) });
+      const r = await fetch("/api/ask", { method: "POST", body: JSON.stringify({ chat: this.id, text, again: replace, plain: this.plain, docs: this.docs }) });
       const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
       let rest = "";
       for (;;) {
@@ -149,10 +275,13 @@ export class ChatView {
             this.app.refreshChats();
           } else if (event.type === "busy") {
             toast(event.text);
-            if (!again) this.input.value = text;
+            if (replace && this.id === started) await this.open(started); // son soru ve cevap yerinde duruyor
+            else {
+              answer.root.previousElementSibling?.remove();
+              answer.root.remove();
+            }
+            if (!again && !preset) this.input.value = text;
             this.grow();
-            answer.root.previousElementSibling?.remove();
-            answer.root.remove();
           } else {
             const follow = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 80;
             answer.handle(event);
@@ -173,6 +302,7 @@ export class ChatView {
     this.busy = busy;
     this.button.textContent = busy ? C.stop : C.send;
     this.button.disabled = false;
+    this.drawDocs();
   }
 
   stop() {
@@ -227,6 +357,8 @@ class Answer {
     } else if (e.type === "tool") {
       this.addStep(e.id, e.name, e.args);
       this.thought += this.thought ? "\n\n" : "";
+    } else if (e.type === "progress") {
+      this.steps[e.id].querySelector(".n").textContent = C.part(e.done + 1, e.total);
     } else if (e.type === "tool_result") {
       for (const s of e.sources) this.sources.set(s.n, s);
       this.endStep(e.id, e.sources.length, e.error);
@@ -268,7 +400,7 @@ class Answer {
 
   cite(n) {
     const s = this.sources.get(n);
-    return s && h("button.cite", { title: label(s), onclick: () => showSource(s) }, String(n));
+    return s && h("button.cite", { title: label(s), onclick: (e) => showSource(s, citedText(e.currentTarget)) }, String(n));
   }
 
   finish(error) {
@@ -285,7 +417,10 @@ class Answer {
       const list = [...this.sources.values()].sort((a, b) => used.has(b.n) - used.has(a.n) || a.n - b.n);
       this.foot.append(h("details.sources", { open: true },
         h("summary.small.muted", `${C.sources} (${list.length})`),
-        list.map((s) => h("button" + (used.has(s.n) ? ".used" : ""), { onclick: () => showSource(s) }, `[${s.n}] ${label(s)}`))));
+        list.map((s) => h("button" + (used.has(s.n) ? ".used" : ""), { onclick: () => {
+          const cite = [...this.body.querySelectorAll(".cite")].find((c) => c.textContent === String(s.n));
+          showSource(s, cite && citedText(cite));
+        } }, `[${s.n}] ${label(s)}`))));
     }
     this.foot.append(h("div.actions", this.text ? h("button.icon", { onclick: () => copy(this.text) }, T.copy) : ""));
   }
@@ -295,18 +430,83 @@ function label(s) {
   return s.type === "web" ? `${s.title} (${new URL(s.url).hostname})` : s.title + (s.page ? `, ${C.page(s.page)}` : "");
 }
 
-async function showSource(s) {
+// Kaydedilmiş koleksiyonu ya da istemi silme düğmesi
+function forget(kind, name, done) {
+  return h("button.icon", { title: T.remove, "aria-label": `${name}: ${T.remove}`, onclick: act(async () => {
+    if (confirm(C.confirmForget(name))) done((await api("saved/" + kind, { name }, "DELETE")).items);
+  }) }, icon("close"));
+}
+
+// Kaynak numarasının dayandığı cümle: numaradan önceki metnin son cümlesi
+function citedText(button) {
+  const range = document.createRange();
+  range.setStart(button.closest("p, li, td, th") ?? button.parentElement, 0);
+  range.setEndBefore(button);
+  const before = range.cloneContents();
+  before.querySelectorAll(".cite").forEach((c) => c.remove());
+  return before.textContent.split(/(?<=[.!?])\s+/).filter((x) => /\p{L}{3}/u.test(x)).pop()?.trim().slice(0, 500) ?? "";
+}
+
+function openPanel(title, ...content) {
   const panel = document.getElementById("panel");
-  const close = h("button.icon.right", { onclick: () => (panel.hidden = true) }, T.close);
-  if (s.type === "web") {
-    panel.replaceChildren(h("div.row", h("strong.grow", s.title), close), h("p.small.muted", s.url),
-      h("button.btn", { onclick: () => openUrl(s.url) }, C.openPage));
-  } else {
-    const text = h("div.text", "…");
-    panel.replaceChildren(h("div.row", h("strong.grow", s.title), close),
-      h("p.small.muted", s.path + (s.page ? `, ${C.page(s.page)}` : "")),
-      h("button.btn", { onclick: act(() => api("open", { chunk: s.chunk })) }, C.openFile), text);
-    api("passage/" + s.chunk).then((d) => (text.textContent = d.text), (e) => (text.textContent = e.message));
-  }
+  panel.classList.remove("wide");
+  panel.replaceChildren(h("div.row", h("strong.grow", title), h("button.icon.right", { onclick: () => (panel.hidden = true) }, T.close)), ...content);
   panel.hidden = false;
+  panel.scrollTop = 0;
+  return panel;
+}
+
+// quote: cevapta bu kaynağa dayanan cümle; PDF sayfasında ona en çok benzeyen yer işaretlenir
+export async function showSource(s, quote = "") {
+  if (s.type === "web") {
+    openPanel(s.title, h("p.small.muted", s.url), h("button.btn", { onclick: () => openUrl(s.url) }, C.openPage));
+    return;
+  }
+  const text = h("div.text", "…");
+  const tools = h("div.row", h("button.btn", { onclick: act(() => api("open", { chunk: s.chunk })) }, C.openFile));
+  const panel = openPanel(s.title, h("p.small.muted", s.path + (s.page ? `, ${C.page(s.page)}` : "")), tools, text);
+  try {
+    const d = await api("passage/" + s.chunk);
+    text.textContent = d.text;
+    if (d.page && text.isConnected) showPdf(panel, tools, text, s.chunk, d, quote);
+  } catch (e) {
+    text.textContent = e.message;
+  }
+}
+
+function showPdf(panel, tools, text, chunk, { page: first, pages }, quote) {
+  let page = first;
+  const image = h("img.pdf", {
+    title: C.zoom, alt: "", onclick: () => image.classList.toggle("zoom"),
+    onerror: () => {
+      if (box.hidden) return;
+      flip();
+      toast(C.noImage);
+    },
+  });
+  const box = h("div.pdfbox", image);
+  const where = h("span.small.muted");
+  const step = (by, label, sign) => h("button.btn", { title: label, "aria-label": label, onclick: () => go(page + by) }, sign);
+  const back = step(-1, C.prev, "‹");
+  const next = step(1, C.next, "›");
+  const nav = h("div.row", back, where, next);
+  const go = (n) => {
+    page = n;
+    image.src = `/api/passage/${chunk}/${n}` + (n === first && quote ? "?q=" + encodeURIComponent(quote) : "");
+    image.alt = where.textContent = C.pageOf(n, pages);
+    back.disabled = n <= 1;
+    next.disabled = n >= pages;
+  };
+  const flip = () => {
+    box.hidden = nav.hidden = !box.hidden;
+    text.hidden = !box.hidden;
+    panel.classList.toggle("wide", !box.hidden);
+    toggle.textContent = box.hidden ? C.showPage : C.showText;
+  };
+  const toggle = h("button.btn", { onclick: flip }, C.showText);
+  tools.append(toggle, nav);
+  text.hidden = true;
+  text.after(box);
+  panel.classList.add("wide");
+  go(first);
 }

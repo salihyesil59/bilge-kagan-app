@@ -96,6 +96,7 @@ _open = urllib.request.build_opener(_NoRedirect).open
 
 class Remote:
     proc = None  # süreci kullanıcı yönetir
+    prefill = False  # yarım bırakılmış cevabı sürdürme OpenAI standardında yok
 
     def __init__(self) -> None:
         self.url, self.model, self.models = "", "", []

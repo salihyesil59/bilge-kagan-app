@@ -38,6 +38,13 @@ print(1 - 300 / 600)  # 0.5
 """
 
 
+def make_cards(asked: str) -> str:
+    """Metnin cümlelerinden kart: ilk üç kelime sorulur, cevap cümlenin kendisidir."""
+    text = " ".join(asked.split("---")[0].replace("#", "").split())
+    found = [s for s in re.findall(r"[^.?!]+[.!]", text) if len(s.split()) > 3]
+    return "\n\n".join(f"S: {' '.join(s.split()[:3])}?\nC: {s.strip()}" for s in found[:5])
+
+
 class Handler(BaseHTTPRequestHandler):
     delay = 0.0
 
@@ -54,11 +61,14 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(self.delay)
             return self._json({"data": [{"index": i, "embedding": v.tolist()} for i, v in enumerate(vectors)]})
         self.send_response(200)
+        asked = body["messages"][1]["content"] if len(body["messages"]) > 1 else ""
+
+        answer = make_cards(asked) if "çalışma kartı" in asked else ANSWER
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         for key, text in (
             ("reasoning_content", "Kullanıcı entropiyi soruyor. Kaynakta tanım var. " * 3),
-            ("content", ANSWER),
+            ("content", answer),
         ):
             for part in re.findall(r"\s*\S+", text):
                 self._event({"delta": {key: part}})

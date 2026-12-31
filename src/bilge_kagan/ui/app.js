@@ -1,9 +1,10 @@
+import { cardsPage } from "./cards.js";
 import { ChatView } from "./chat.js";
 import { aboutPage, hasChatModel, libraryPage, modelsPage, settingsPage, setupPage } from "./pages.js";
 import { T } from "./tr.js";
 import { act, api, h, icon, modelButton, toast } from "./util.js";
 
-const PAGES = { library: libraryPage, models: modelsPage, settings: settingsPage, about: aboutPage, setup: setupPage };
+const PAGES = { library: libraryPage, cards: cardsPage, models: modelsPage, settings: settingsPage, about: aboutPage, setup: setupPage };
 const side = document.getElementById("side");
 const main = document.getElementById("main");
 
@@ -26,7 +27,8 @@ const app = {
       if (!this.chat.busy) await this.chat.open(id ?? null, plain);
     } else {
       if (id) await refresh(true); // ayarlar kaydedildi: yeni değerlerle kur
-      this.page = PAGES[name](this);
+      this.page = PAGES[name](this, this.cardDocs);
+      this.cardDocs = undefined;
       main.replaceChildren(this.page.root);
     }
     this.page.update(this.state);
@@ -46,20 +48,87 @@ const app = {
     }
   },
 
+  // Yeni sohbet açar, onu verilen belgelerle sınırlar; text verilirse hemen gönderir
+  async askDocs(docs, text) {
+    await this.go("chat", null);
+    this.chat.setDocs(docs);
+    if (text) await this.chat.send(false, text);
+  },
+
+  // Kartlar sayfasını, yeni deste için bu belgeler seçili olarak açar
+  async makeCards(docs) {
+    this.name = "";
+    this.cardDocs = docs;
+    await this.go("cards");
+  },
+
   async refreshChats() {
-    const { chats } = await api("chats");
-    document.getElementById("chats").replaceChildren(...chats.map((c) => h("div.item", { "data-key": "chat:" + c.id },
-      h("button", { title: c.title, onclick: () => this.go("chat", c.id) }, c.plain ? icon("plain") : "", c.title),
-      h("button.icon", { title: T.remove, "aria-label": T.remove, onclick: act(async () => {
-        if (!confirm(T.confirmDeleteChat(c.title))) return;
-        await api("chats/" + c.id, undefined, "DELETE");
-        if (this.chat?.id === c.id) await this.go("chat", null);
-        await this.refreshChats();
-      }) }, "×"))));
+    const query = search.value.trim();
+    const { chats } = await api("chats" + (query ? "?q=" + encodeURIComponent(query) : ""));
+    if (query !== search.value.trim()) return; // bu arada başka bir şey yazıldı
+    const list = document.getElementById("chats");
+    if (list.querySelector("input")) return; // ad yazılırken liste yenilenmesin
+    const tool = (name, label, fn) => h("button.icon", { title: label, "aria-label": label, onclick: act(fn) }, icon(name));
+    list.replaceChildren(...chats.map((c) => {
+      const open = h("button", { title: c.title, onclick: () => this.go("chat", c.id) }, c.plain ? icon("plain") : "", c.title,
+        c.snippet && h("span.snippet", c.snippet));
+      return h("div.item" + (c.pinned ? ".pinned" : ""), { "data-key": "chat:" + c.id }, open,
+        tool("pin", c.pinned ? T.unpin : T.pin, async () => {
+          await api("chats/" + c.id, { pinned: !c.pinned }, "PATCH");
+          await this.refreshChats();
+        }),
+        tool("edit", T.rename, () => this.rename(c, open)),
+        tool("export", T.exportChat, async () => {
+          if ((await api(`chats/${c.id}/export`, {})).saved) toast(T.exported);
+        }),
+        tool("close", T.remove, async () => {
+          if (!confirm(T.confirmDeleteChat(c.title))) return;
+          await api("chats/" + c.id, undefined, "DELETE");
+          if (this.chat?.id === c.id) await this.go("chat", null);
+          await this.refreshChats();
+        }));
+    }));
+    if (query && !chats.length) list.append(h("p.small.muted.none", T.noChats));
     this.mark();
+  },
+
+  // Başlığın yerine yazı kutusu koyar: Enter ya da dışarı tıklama kaydeder, Esc vazgeçer
+  rename(chat, button) {
+    let done = false;
+    const finish = async (save) => {
+      if (done) return;
+      done = true;
+      const title = input.value.trim();
+      input.replaceWith(button);
+      try {
+        if (save && title && title !== chat.title) await api("chats/" + chat.id, { title }, "PATCH");
+        await this.refreshChats();
+      } catch (e) {
+        toast(e.message);
+      }
+    };
+    const input = h("input", {
+      value: chat.title, maxLength: 120, "aria-label": T.rename,
+      onblur: () => finish(true),
+      onkeydown: (e) => {
+        if (e.key === "Enter" && !e.isComposing) finish(true);
+        else if (e.key === "Escape") finish(false);
+      },
+    });
+    button.replaceWith(input);
+    input.focus();
+    input.select();
   },
 };
 
+let searching;
+const search = h("input", {
+  type: "search", id: "search", placeholder: T.searchChats, "aria-label": T.searchChats, title: "Ctrl+K",
+  oninput: () => {
+    clearTimeout(searching);
+    searching = setTimeout(() => app.refreshChats().catch((e) => toast(e.message)), 200);
+  },
+});
 const news = h("button.link.small.news", { hidden: true, onclick: () => {
   app.settingsTab = "app";
   app.go("settings", true);
@@ -71,10 +140,11 @@ const status = h("button.status", { onclick: () => app.go("models") }, statusTex
 const dock = h("div.dock", status);
 side.append(
   h("div.brand", T.app, h("span.rune", { lang: "otk" }, "𐰋")),
-  h("button.btn", { onclick: () => app.go("chat", null) }, icon("plus"), T.newChat),
+  h("button.btn", { title: "Ctrl+N", onclick: () => app.go("chat", null) }, icon("plus"), T.newChat),
   h("button.btn", { title: T.chat.helloPlain, onclick: () => app.go("chat", null, true) }, icon("plain"), T.plainChat),
+  search,
   h("div", { id: "chats" }),
-  ...["library", "models", "settings", "about"].map((p) => h("div.item.nav", { "data-key": p }, h("button", { onclick: () => app.go(p) }, icon(p), T[p]))),
+  ...["library", "cards", "models", "settings", "about"].map((p) => h("div.item.nav", { "data-key": p }, h("button", { onclick: () => app.go(p) }, icon(p), T.pages[p]))),
   news, modelNews, dock);
 
 async function refresh(force) {
@@ -127,6 +197,21 @@ async function poll() {
     setTimeout(poll, 3000);
   }
 }
+
+// Ctrl+N yeni sohbet, Ctrl+K sohbetlerde arama, Esc sırayla: paneli kapatır, yazılan cevabı durdurur
+window.addEventListener("keydown", (e) => {
+  if (side.hidden || e.defaultPrevented) return;
+  const key = e.key.toLowerCase();
+  const panel = document.getElementById("panel");
+  if (e.ctrlKey && !e.altKey && !e.shiftKey && (key === "n" || key === "k")) {
+    e.preventDefault();
+    if (key === "k") search.select();
+    else app.go("chat", null).catch((err) => toast(err.message));
+  } else if (key === "escape" && !e.target.closest("#side")) {
+    if (!panel.hidden) panel.hidden = true;
+    else if (app.name === "chat" && app.chat.busy) app.chat.stop();
+  }
+});
 
 // Bırakılan dosya pencereyi o dosyaya götürmesin
 for (const type of ["dragover", "drop"]) window.addEventListener(type, (e) => e.preventDefault());

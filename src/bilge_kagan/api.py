@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import subprocess
 import webbrowser
@@ -19,8 +20,11 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from bilge_kagan import __version__
+from bilge_kagan.agent import wants_summary
 from bilge_kagan.engine import Busy, Engine
+from bilge_kagan.library import SUFFIXES
 from bilge_kagan.paths import UI, home
+from bilge_kagan.store import anki, markdown
 
 COOKIE = "bilge_kagan"
 CSP = (
@@ -70,6 +74,7 @@ class Dialogs:
     def __init__(self) -> None:
         self.file: Callable[[tuple[str, ...], bool], list[str]] = lambda types, many: []
         self.folder: Callable[[], str] = lambda: ""
+        self.save: Callable[[str], str] = lambda name: ""  # önerilen adla kaydedilecek yer
 
 
 def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
@@ -199,7 +204,7 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
         os.startfile(folder)
 
     def library_add(body, request):
-        types = ("Belgeler (*.pdf;*.docx;*.md;*.txt)",)
+        types = (f"Belgeler ({';'.join(f'*{s}' for s in sorted(SUFFIXES))})",)
         return {"added": engine.library.add_files([Path(p) for p in dialogs.file(types, True)])}
 
     async def library_upload(request: Request) -> Response:
@@ -217,13 +222,45 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
         engine.library.wake()
         return JSONResponse({})
 
+    def library_files(body, request):
+        return {"files": engine.library.documents()}
+
     def passage(body, request):
         return engine.library.passage(int(request.path_params["chunk"]))
+
+    def page_image(request: Request) -> Response:
+        """PDF sayfasının görüntüsü; q'daki cümleye en çok uyan yer işaretlidir."""
+        chunk, number = int(request.path_params["chunk"]), int(request.path_params["page"])
+        try:
+            image = engine.library.page_image(chunk, number, request.query_params.get("q", "")[:1000])
+        except (ValueError, OSError, RuntimeError) as e:  # RuntimeError: PDFium'un açamadığı dosya
+            return JSONResponse({"error": str(e)}, 400)
+        return Response(image, media_type="image/png")
+
+    def saved(body, request):
+        """Belge koleksiyonları ve hazır istemler."""
+        kind = request.path_params["kind"]
+        if kind not in ("collection", "prompt"):
+            raise ValueError("geçersiz tür")
+        if request.method != "GET":
+            name = " ".join(str(body.get("name") or "").split())[:80]
+            if not name:
+                raise ValueError("Bir ad yazın.")
+            if request.method == "DELETE":
+                engine.store.forget(kind, name)
+            else:
+                data = doc_list(body) if kind == "collection" else str(body.get("text") or "").strip()
+                if not data:
+                    raise ValueError("Kaydedilecek bir şey yok.")
+                engine.store.save(kind, name, data)
+        return {"items": engine.store.saved(kind)}
 
     def open_source(body, request):
         """Kaynağı varsayılan programda açar: kütüphanedeki dosya ya da web adresi."""
         if "chunk" in body:
             os.startfile(engine.library.file_of(int(body["chunk"])))
+        elif "doc" in body:
+            os.startfile(engine.library.path_of(str(body["doc"])))
         elif str(body.get("url", "")).startswith(("http://", "https://")):
             webbrowser.open(body["url"])
         else:
@@ -231,19 +268,101 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
 
     # -- sohbet --------------------------------------------------------------
 
+    def doc_list(body) -> list[str]:
+        docs = body.get("docs") or []
+        if not isinstance(docs, list) or not all(isinstance(d, str) for d in docs):
+            raise ValueError("geçersiz belge listesi")
+        return docs
+
     def chats(body, request):
-        return {"chats": engine.store.chats()}
+        query = request.query_params.get("q", "").strip()
+        return {"chats": engine.store.search(query) if query else engine.store.chats()}
 
     def chat(body, request):
         chat_id = int(request.path_params["id"])
         if request.method == "DELETE":
             return engine.store.delete(chat_id)
         if request.method == "PATCH":
-            return engine.store.rename(chat_id, str(body["title"]))
+            if "docs" in body:
+                engine.store.set_docs(chat_id, doc_list(body))
+            if "pinned" in body:
+                engine.store.pin(chat_id, body["pinned"] is True)
+            if "title" in body:
+                engine.store.rename(chat_id, str(body["title"]))
+            return None
         messages = engine.store.messages(chat_id)
         for m in messages:
             m["data"].pop("trace", None)
-        return {"messages": messages, "plain": engine.store.is_plain(chat_id)}
+        return {"messages": messages, "plain": engine.store.is_plain(chat_id), "docs": engine.store.docs(chat_id)}
+
+    def export(body, request):
+        """Sohbeti kullanıcının seçtiği yere Markdown olarak yazar; vazgeçerse saved boştur."""
+        chat_id = int(request.path_params["id"])
+        title = engine.store.title(chat_id)
+        return save_as(title, ".md", markdown(title, engine.store.messages(chat_id)))
+
+    def save_as(title: str, suffix: str, text: str) -> dict:
+        name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", title).strip(" .…") or "Bilge Kağan"
+        path = dialogs.save(name + suffix)
+        if path:
+            Path(path).write_text(text, encoding="utf-8")
+        return {"saved": path}
+
+    # -- bilgi kartları ------------------------------------------------------
+
+    def filled(body, key: str, limit: int) -> str:
+        value = str(body.get(key) or "").strip()[:limit]
+        if not value:
+            raise ValueError("Boş bırakılamaz.")
+        return value
+
+    def decks(body, request):
+        return {"decks": engine.store.decks()}
+
+    def deck(body, request):
+        deck_id = int(request.path_params["id"])
+        if request.method == "DELETE":
+            engine.store.delete_deck(deck_id)
+        elif request.method == "PATCH":
+            engine.store.rename_deck(deck_id, filled(body, "name", 120))
+        else:
+            return engine.store.deck(deck_id)
+
+    def export_deck(body, request):
+        """Desteyi Anki'ye aktarılabilen bir metin dosyası olarak yazar."""
+        found = engine.store.deck(int(request.path_params["id"]))
+        return save_as(found["name"], ".txt", anki(found["cards"]))
+
+    def card(body, request):
+        card_id = int(request.path_params["id"])
+        if request.method == "DELETE":
+            engine.store.delete_card(card_id)
+        elif "known" in body:
+            engine.store.grade(card_id, body["known"] is True)
+        else:
+            engine.store.edit_card(card_id, filled(body, "question", 1000), filled(body, "answer", 4000))
+
+    async def make_cards(request: Request) -> Response:
+        body = await request.json()
+
+        def events():
+            try:
+                docs, deck_id, count = doc_list(body), body.get("deck"), body.get("count")
+                if not docs and not deck_id:
+                    raise ValueError("Önce belge seçin.")
+                if not isinstance(count, int) or not 1 <= count <= 100:
+                    raise ValueError("geçersiz kart sayısı")
+                yield from engine.make_cards(docs, count, int(deck_id) if deck_id else None)
+            except (Busy, ValueError) as e:
+                yield {"type": "error", "text": str(e)}
+            except KeyError:
+                yield {"type": "error", "text": "Deste bulunamadı."}
+
+        return stream(events())
+
+    def stream(events) -> Response:
+        lines = (json.dumps(e, ensure_ascii=False) + "\n" for e in events)
+        return StreamingResponse(lines, media_type="application/x-ndjson")
 
     def stop(body, request):
         engine.stop_answer()
@@ -265,19 +384,21 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
 
         def events():
             chat_id, text = body.get("chat"), str(body.get("text") or "").strip()
+            again = bool(chat_id and body.get("again"))
             try:
-                if body.get("again"):
-                    text = engine.store.drop_last_answer(int(chat_id)) or ""
-                if not text:
+                if not text and not again:
                     raise Busy("Boş mesaj gönderilemez.")
-                chat_id = int(chat_id) if chat_id else engine.store.create(text, body.get("plain") is True)
-                yield {"type": "chat", "id": chat_id}
-                yield from engine.answer(chat_id, text)
-            except Busy as e:
+                if not chat_id:
+                    docs = doc_list(body)
+                    chat_id = engine.store.create(text, body.get("plain") is True, docs)
+                    if docs and wants_summary(text):  # hepsinin adı "Bu belgeyi özetle" olmasın
+                        engine.store.rename(chat_id, f"Özet: {Path(docs[0]).stem}")
+                yield {"type": "chat", "id": int(chat_id)}
+                yield from engine.answer(int(chat_id), text, again)
+            except (Busy, ValueError) as e:
                 yield {"type": "busy", "text": str(e)}
 
-        lines = (json.dumps(e, ensure_ascii=False) + "\n" for e in events())
-        return StreamingResponse(lines, media_type="application/x-ndjson")
+        return stream(events())
 
     async def index(request: Request) -> Response:
         return Response((UI / "index.html").read_text(encoding="utf-8"), media_type="text/html")
@@ -309,11 +430,20 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
             post("/api/update/{action}", update),
             post("/api/library/open", library_open),
             post("/api/library/add", library_add),
+            Route("/api/library/files", action(library_files)),
             Route("/api/library/upload", library_upload, methods=["POST"]),
             Route("/api/passage/{chunk:int}", action(passage)),
+            Route("/api/passage/{chunk:int}/{page:int}", page_image),
+            Route("/api/saved/{kind}", action(saved), methods=["GET", "POST", "DELETE"]),
             post("/api/open", open_source),
             Route("/api/chats", action(chats)),
             Route("/api/chats/{id:int}", action(chat), methods=["GET", "PATCH", "DELETE"]),
+            post("/api/chats/{id:int}/export", export),
+            Route("/api/decks", action(decks)),
+            Route("/api/decks/make", make_cards, methods=["POST"]),
+            Route("/api/decks/{id:int}", action(deck), methods=["GET", "PATCH", "DELETE"]),
+            post("/api/decks/{id:int}/export", export_deck),
+            Route("/api/cards/{id:int}", action(card), methods=["PATCH", "DELETE"]),
             Route("/api/ask", ask, methods=["POST"]),
             post("/api/stop", stop),
             post("/api/wake", wake),

@@ -20,9 +20,14 @@ const ICONS = {
   plus: "M12 5v14M5 12h14",
   plain: "M4 5h16v11H11l-4 4v-4H4z",
   library: "M5 4h4v16H5zM9 4h4v16H9zM13.5 5.2l3.8-1 3.7 14.6-3.8 1z",
+  cards: "M8 8h12v12H8zM16 8V4H4v12h4M11.5 14h5",
   models: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9",
   settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",
   about: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v5M12 7.5v.5",
+  pin: "M9 4h6M10 4v6l-3 4h10l-3-4V4M12 14v6",
+  edit: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
+  export: "M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14",
+  close: "M6 6l12 12M18 6L6 18",
   upload: "M12 16V5M7.5 9.5L12 5l4.5 4.5M5 19h14",
 };
 
@@ -79,6 +84,24 @@ export function act(fn) {
       button.disabled = false;
     }
   };
+}
+
+export const fold = (text) => text.toLocaleLowerCase("tr").replace(/ı/g, "i").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+// Belge listesi: ada göre süzme kutusu ve row(belge) satırları. Büyük kütüphanede ilk 200 eşleşme gösterilir.
+export function docList(files, row) {
+  const L = T.lib;
+  const list = h("div.doclist");
+  const filter = h("input", { type: "search", placeholder: L.filter, "aria-label": L.filter, hidden: files.length < 8, oninput: () => draw() });
+  const draw = () => {
+    const wanted = fold(filter.value.trim());
+    const found = files.filter((f) => fold(f.path + " " + f.title).includes(wanted));
+    list.replaceChildren(...found.slice(0, 200).map(row),
+      ...(found.length > 200 ? [h("p.small.muted", L.more(num(found.length - 200)))] : []),
+      ...(found.length ? [] : [h("p.small.muted", files.length ? L.noFiles : L.empty)]));
+  };
+  draw();
+  return [filter, list];
 }
 
 export const gb = (bytes) => bytes && bytes < 1e8 ? Math.ceil(bytes / 1e6) + " MB" : (bytes / 1e9).toLocaleString("tr", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " GB";

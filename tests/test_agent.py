@@ -18,6 +18,8 @@ from bilge_kagan.store import Store
 class FakeServer:
     """Sıradaki yanıtları akıtan sahte llama-server. Yanıt: {"reasoning", "content", "calls", "finish"}."""
 
+    prefill = True
+
     def __init__(self, *replies):
         self.replies, self.bodies = list(replies), []
 
@@ -445,7 +447,8 @@ def test_store_round_trip():
     trace = [{"role": "user", "content": "soru"}, {"role": "assistant", "content": "c"}]
     store.add(chat, "assistant", "c", {"trace": trace, "sources": [{"n": 1, "key": "k"}]})
     assert store.history(chat) == ([trace], [{"n": 1, "key": "k"}])
-    assert store.drop_last_answer(chat) == "soru" and store.messages(chat) == []
+    assert store.last_question(chat) == "soru"
+    store.drop_last_answer(chat) and store.messages(chat) == []
     store.add(chat, "user", "x")
     store.delete(chat)
     assert store.chats() == [] and store.messages(chat) == []
@@ -515,3 +518,223 @@ def test_page_that_cannot_be_opened_is_not_shown_to_the_model(web, monkeypatch):
     events, _, _ = run(server, "Bugün hava nasıl?", web_mode="auto")
     assert names(events) == ["web_search", "web_fetch"]  # kullanıcı denemeyi görür
     assert "12 derece" in server.bodies[0]["messages"][-1]["content"]
+
+
+# -- seçili belgeler, özet, kişisel talimat ------------------------------------------
+
+
+class Documents(FakeLibrary):
+    """Seçilen belgelerde arayan kütüphane; chunks belgenin parçalarıdır."""
+
+    def __init__(self, *hits, chunks=()):
+        super().__init__(*hits)
+        self.chunks, self.scopes = list(chunks), []
+
+    def search(self, query, k, docs=None):
+        self.scopes.append(docs)
+        return super().search(query, k)
+
+    def chunks_of(self, docs):
+        return self.chunks
+
+
+def scoped(server, text, library, turns=(), **settings):
+    s = Settings()
+    s.update(settings)
+    agent = A.Agent(server, library, s, 24576, ["fizik/k1.pdf"])
+    return list(agent.run(list(turns), text, [], threading.Event()))
+
+
+def test_chosen_documents_are_always_searched_and_the_web_is_not(web):
+    server, library = FakeServer({"content": "Belgede 12 derece yazıyor [1]."}), Documents(hit(1, 0.1))
+    events = scoped(server, "Bugün hava kaç derece?", library, library_mode="off")
+    assert library.scopes == [["fizik/k1.pdf"]] and names(events) == ["search_library"] and not web
+    body = server.bodies[0]
+    assert {t["function"]["name"] for t in body["tools"]} == {"search_library", "read_library"}
+    assert "fizik/k1.pdf" in body["messages"][0]["content"]
+    assert "kendi bilginle" not in body["messages"][0]["content"] + body["messages"][-1]["content"]
+
+
+def test_missing_answer_in_chosen_documents_is_shown_to_the_model():
+    server = FakeServer({"content": "Belgede yok."})
+    scoped(server, "Kütle nedir?", Documents())
+    assert server.bodies[0]["messages"][-1]["content"] == "Kütüphanede sonuç yok."
+
+
+def test_only_the_first_message_without_a_topic_searches_the_chosen_documents():
+    library = Documents(hit(1))
+    scoped(FakeServer({"content": "Isı [1]."}), "bu ne anlatıyor?", library)
+    assert len(library.queries) == 1
+    turn = [{"role": "user", "content": "bu ne anlatıyor?"}, {"role": "assistant", "content": "Isı."}]
+    scoped(FakeServer({"content": "Isı."}), "daha kısa yaz", library, turns=[turn])
+    assert len(library.queries) == 1
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Bu belgeyi özetle", True),
+        ("Bu belgeleri özetler misin?", True),
+        ("Kitabın genel bir özetini çıkar lütfen", True),
+        ("5 maddede özetle", True),
+        ("ÖZETLE", True),
+        ("Daha kısa özetle", False),
+        ("3. bölümü özetle", False),
+        ("Entropiyi özetle", False),
+        ("Bu belge ne anlatıyor?", False),
+    ],
+)
+def test_wants_summary(text, expected):
+    assert A.wants_summary(text) is expected
+
+
+def chunk(n, size=300):
+    return {"id": n, "title": "Kitap", "path": "k.pdf", "page": n, "text": f"parça{n} " + "x" * size}
+
+
+def summarize(server, chunks, stop=None):
+    s = Settings()
+    s.update({"max_tokens": 1024})
+    sources = []
+    agent = A.Agent(server, Documents(chunks=chunks), s, 8192, ["k.pdf"])
+    return list(agent.summarize("Bu belgeyi özetle", sources, stop or threading.Event())), sources
+
+
+LONG = [chunk(n, 3000) for n in range(1, 13)]
+
+
+def test_short_document_is_summarized_in_one_go():
+    server = FakeServer({"reasoning": "r", "content": "Isı anlatılıyor."})
+    events, sources = summarize(server, [chunk(1), chunk(2)])
+    assert len(server.bodies) == 1 and events[-1]["content"] == "Isı anlatılıyor." and not sources
+    sent = server.bodies[0]["messages"][-1]["content"]
+    assert "parça1" in sent and "parça2" in sent
+
+
+def test_long_document_is_read_in_parts():
+    server = FakeServer(*[{"content": "</think>\n\nnot"}] * 3, {"content": "Özet."})
+    events, _ = summarize(server, LONG)
+    *parts, last = server.bodies
+    read = "".join(b["messages"][1]["content"] for b in parts)
+    assert all(f"parça{n} " in read for n in range(1, 13))
+    assert all(b["messages"][-1] == {"role": "assistant", "content": "</think>\n\n"} for b in parts)
+    assert [e["done"] for e in events if e["type"] == "progress"] == [0, 1, 2]
+    text = last["messages"][-1]["content"]
+    assert text.startswith("not\n\nnot\n\nnot\n\n---") and events[-1]["content"] == "Özet."
+
+
+def test_notes_are_reused_for_the_same_document():
+    s, store, asked = Settings(), Store(), []
+    s.update({"max_tokens": 1024})
+    for model in ("m1", "m1", "m2"):
+        server = FakeServer(*[{"content": "not"}] * (3 if model not in asked else 0), {"content": "Özet."})
+        agent = A.Agent(server, Documents(chunks=LONG), s, 8192, ["k.pdf"], store, model)
+        events = list(agent.summarize("Bu belgeyi özetle", [], threading.Event()))
+        assert events[-1]["content"] == "Özet." and len(server.bodies) == (1 if model in asked else 4)
+        asked.append(model)
+
+
+def test_summary_items_get_the_page_they_come_from():
+    chunks = [
+        {**chunk(1), "text": "Entropi terimini Clausius 1865 yılında ortaya attı."},
+        {**chunk(2), "text": "Carnot verimi iki kaynağın sıcaklığıyla sınırlıdır."},
+    ]
+    answer = (
+        "Belge termodinamiği ve Carnot verimini anlatıyor.\n- Carnot veriminin sınırı kaynakların sıcaklığıdır [9].\n"
+        "- Clausius entropi terimini 1865'te buldu.\n- Kuantum bilgisayarlar geleceğin teknolojisidir."
+    )
+    events, sources = summarize(FakeServer({"content": answer + "\n</think>\n" + answer}), chunks)
+    lines = events[-1]["content"].splitlines()
+    assert [line[-3:] for line in lines] == ["or.", "[1]", "[2]", "ir."] and "[9]" not in lines[1]
+    assert [s["page"] for s in sources] == [2, 1]
+    assert [e["sources"] for e in events if e["type"] == "tool_result"] == [[], [1, 2]]
+
+
+def test_notes_that_do_not_fit_are_merged():
+    chunks = [chunk(n, 9000) for n in range(1, 13)]
+    server = FakeServer(*[{"content": "n" * 2400}] * 12, *[{"content": "kısa"}] * 12)
+    events, _ = summarize(server, chunks)
+    progress = [e for e in events if e["type"] == "progress"]
+    assert len(progress) > 12 and progress[-1]["total"] == len(progress)
+    assert "kısa" in server.bodies[-1]["messages"][-1]["content"]
+
+
+def test_failed_part_is_reported():
+    server = FakeServer({"content": "not"}, {"content": ""}, {"content": "not"}, {"content": "Özet."})
+    events, _ = summarize(server, LONG)
+    assert [e["text"] for e in events if e["type"] == "notice"] == ["1 bölüm okunamadı; özette eksik olabilir."]
+
+
+def test_summary_can_be_stopped():
+    stop = threading.Event()
+    stop.set()
+    server = FakeServer()
+    events, _ = summarize(server, LONG, stop)
+    assert not server.bodies and events[-1]["content"] == "Özetleme durduruldu."
+
+
+def test_document_without_text_cannot_be_summarized():
+    with pytest.raises(ValueError, match="metin yok"):
+        summarize(FakeServer(), [])
+
+
+def test_instructions_are_sent_but_not_in_plain_chat():
+    server = FakeServer({"content": "a"}, {"content": "b"})
+    run(server, "selam", instructions="Kısa yaz.")
+    assert "Kısa yaz." in server.bodies[0]["messages"][0]["content"]
+    s = Settings()
+    s.update({"instructions": "Kısa yaz."})
+    list(A.Agent(server, None, s, 8192).run_plain([], "selam", threading.Event()))
+    assert "Kısa yaz." not in json.dumps(server.bodies[1], ensure_ascii=False)
+
+
+def test_chat_search_ignores_case_and_turkish_letters():
+    store = Store()
+    first = store.create("Isı nedir")
+    store.add(first, "user", "Isı nedir")
+    store.add(first, "assistant", "a " * 60 + "IŞIĞIN şiddeti " + "b " * 60)
+    store.create("Başka konu")
+    [found] = store.search("isigin")
+    assert found["id"] == first and "IŞIĞIN" in found["snippet"] and len(found["snippet"]) < 100
+    assert [c["title"] for c in store.search("BASKA")] == ["Başka konu"]
+    assert store.search("%") == []
+
+
+def test_cards_are_read_from_the_answer():
+    text = "İşte kartlar:\n\n**S:** Entropi nedir?\n**C:** Düzensizlik\nölçüsüdür.\n\n---\n2. Soru 2: Kim buldu?\nCevap 2: Clausius."
+    assert A.find_cards(text) == [("Entropi nedir?", "Düzensizlik\nölçüsüdür."), ("Kim buldu?", "Clausius.")]
+
+
+def test_similar_questions():
+    first = [A.stems("Entropi nedir?")]
+    assert A.alike(A.stems("Entropi nedir"), first) and not A.alike(A.stems("Entropinin birimi nedir?"), first)
+
+
+def make_cards(server, chunks, count, asked=()):
+    agent = A.Agent(server, Documents(chunks=chunks), Settings(), 8192, ["k.pdf"])
+    return [e for e in agent.cards(count, list(asked), threading.Event()) if e["type"] == "card"]
+
+
+def test_only_grounded_clear_and_new_cards_are_kept():
+    chunks = [
+        {**chunk(1), "text": "Entropi terimini Clausius 1865 yılında ortaya attı."},
+        {**chunk(2), "text": "Carnot verimi iki kaynağın sıcaklığıyla sınırlıdır."},
+    ]
+    answer = (
+        "S: Carnot verimini ne sınırlar?\nC: İki kaynağın sıcaklığı.\n\n"
+        "S: Carnot verimini neler sınırlar?\nC: Kaynağın sıcaklığı.\n\n"
+        "S: Bu metinde ne anlatılıyor?\nC: Entropi terimini.\n\n"
+        "S: Kuantum bilgisayar kaç kübitle çalışır?\nC: Yaklaşık yüz kübitle çalışır.\n\n"
+        "S: Entropi terimini kim ortaya attı?\nC: Clausius, 1865 yılında."
+    )
+    cards = make_cards(FakeServer({"content": answer}), chunks, 5)
+    assert [(c["question"][:6], c["source"]["page"]) for c in cards] == [("Carnot", 2), ("Entrop", 1)]
+    again = make_cards(FakeServer({"content": answer}), chunks, 5, cards)
+    assert not again
+
+
+def test_cards_are_spread_over_a_long_document():
+    server = FakeServer(*[{"content": ""}] * 20)
+    make_cards(server, LONG, 8)
+    first = [b["messages"][1]["content"] for b in server.bodies[:2]]
+    assert "parça4 " in first[0] and "parça10 " in first[1]

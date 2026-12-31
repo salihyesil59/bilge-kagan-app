@@ -14,10 +14,15 @@ Windows 10/11 · MIT lisansı · Telemetri yok
 
 ## Ne yapar?
 
-- **Belgelerinizden cevaplar.** PDF, Word (.docx), Markdown ve metin dosyalarınızı klasöre atın, sorunuzu sorun. Kaynağa tıklayınca ilgili bölüm yanda açılır.
+- **Belgelerinizden cevaplar.** PDF, Word, PowerPoint, Excel, EPUB, HTML, Markdown ve metin dosyalarınızı klasöre atın, sorunuzu sorun. Kaynağa tıklayınca ilgili bölüm yanda açılır; PDF'lerde sayfanın kendisi, dayanılan cümle işaretli olarak görünür.
+- **Taranmış PDF'leri de okur.** Görüntüden oluşan sayfaların metni arka planda, bilgisayarınızda tanınır.
+- **İstediğiniz belgeyle sınırlanır.** **Belge seç** ile sohbeti bir ya da birkaç belgeyle sınırlayın; cevap yalnızca onlardan gelir. Sık kullandığınız seçimleri koleksiyon olarak kaydedin.
+- **Uzun belgeleri özetler.** **Özetle** seçili belgeyi baştan sona, gerekirse bölüm bölüm okur ve maddelerin yanına dayandığı yeri yazar.
 - **Güncel konularda web'e bakar.** Hava durumu ya da son sürüm gibi sorularda aramayı kendisi başlatır. Ne aradığını ve hangi sayfayı okuduğunu sohbette görürsünüz; isterseniz web'i tamamen kapatırsınız.
 - **Düz sohbet.** İsterseniz modelle araçsız konuşursunuz: kütüphane, web ve sistem mesajı olmadan, modelin kendi ayarlarıyla.
 - **Kendi sunucunuza bağlanır.** Modeller sayfasındaki **Dış sunucu** bölümüne adresi (ör. `127.0.0.1:8080`) ve gerekiyorsa API anahtarını yazın; Polystrata, Unsloth Studio, llama-server ya da LM Studio gibi OpenAI uyumlu bir sunucudaki modelle sohbet edin.
+- **Kartlarla çalıştırır.** **Kart hazırla** belgeden kaynaklı soru-cevap kartları çıkarır; bildiğiniz kartlar giderek seyrek sorulur. Desteler Anki'ye aktarılabilir.
+- **Sohbetler elinizin altında.** Sohbetlerde arayın, önemlileri üstte tutun, adlarını değiştirin, son sorunuzu düzeltin, Markdown olarak dışa aktarın. Ayarlar > Cevap üretimi'ndeki **Kişisel talimat** her cevapta dikkate alınır; sık yazdıklarınızı **Hazır istemler**'e kaydedebilirsiniz. Kısayollar: Ctrl+N yeni sohbet, Ctrl+K arama, Esc durdurma.
 - **Yerelde çalışır.** Model, belgeler ve sohbetler bilgisayarınızda kalır. Hesap ya da API anahtarı gerekmez.
 - **Ayar istemez.** Donanımınızı tanır; uygun modeli, bağlam boyutunu ve llama.cpp sürümünü seçer. Her ayarı sonradan elle değiştirebilirsiniz.
 - **Kendini günceller.** Uygulama, modeller ve llama.cpp uygulamanın içinden yenilenir.
@@ -67,7 +72,9 @@ Bilgisayarınızdaki başka GGUF modellerini de ekleyebilirsiniz. Belge ve web a
 
 - 9 milyar parametreli bir model yanılabilir: yanlış ayrıntı ekleyebilir, kaynak numarasını yazmayı unutabilir. Önemli bilgileri kaynaktan doğrulayın.
 - Web araması açıkken arama sorgusu arama motoruna, açılan sayfanın adresi de o siteye gider. Belgeleriniz yüklenmez; ancak model sorguyu yazarken sohbette geçen ifadeleri kullanabilir. Bunu istemiyorsanız Web'i **Kapalı** yapın.
-- Yalnızca taranmış görüntüden oluşan PDF'ler okunmaz (OCR yok).
+- Uzun belgenin özeti bölümlerden çıkarılan notlarla yazılır; ayrıntılar atlanabilir. Yanındaki kaynak numaralarını uygulama kelime benzerliğiyle bulur.
+- Kartları model yazar; soru ya da cevap yanlış olabilir. Kaynağına bakıp kartı düzeltebilirsiniz.
+- Taranmış PDF'leri Windows'un kendi metin tanıması (OCR) okur; Türkçe dil paketi yoksa Türkçe harfler yanlış tanınabilir. El yazısı ve silik sayfalarda hata çoğalır.
 
 ## Kaynaktan çalıştırma
 

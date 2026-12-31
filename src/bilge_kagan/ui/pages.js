@@ -1,5 +1,5 @@
 import { T } from "./tr.js";
-import { act, api, gb, h, icon, modelButton, num, openUrl, progress, toast } from "./util.js";
+import { act, api, docList, gb, h, icon, modelButton, num, openUrl, progress, toast } from "./util.js";
 
 // Her sayfa {root, update(state)}. update yalnızca görünen veri değişince çizer; böylece tıklamalar kaybolmaz.
 function live(root, pick, draw) {
@@ -70,13 +70,40 @@ export function setupPage() {
 
 // -- kütüphane -------------------------------------------------------------------
 
-export function libraryPage() {
+export function libraryPage(app) {
   const L = T.lib;
+  const ask = (f, text) => act(() => app.askDocs([f.path], text));
+  const row = (f) => h("div.doc",
+    h("div.grow", h("div.name", f.path), h("div.small.muted", `${f.size < 1e6 ? Math.ceil(f.size / 1e3) + " KB" : gb(f.size)}, ${L.chunks(num(f.chunks))}`)),
+    f.chunks > 0 && [h("button.btn.mini", { onclick: ask(f) }, L.ask),
+      h("button.btn.mini", { title: T.chat.summarizeHelp, disabled: app.state.chat.state !== "ready", onclick: ask(f, T.chat.summaryText(1)) }, T.chat.summarize),
+      h("button.btn.mini", { title: T.cards.makeHelp, onclick: act(() => app.makeCards([f.path])) }, T.cards.make)],
+    h("button.btn.mini", { onclick: act(() => api("open", { doc: f.path })) }, L.openFile));
+  const files = h("div");
+  let drawn = "";
+  // Belgeler durumla birlikte gelmez: yalnızca kütüphane değişince okunur
+  const updateFiles = (state) => {
+    const l = state.library;
+    const now = [l.dir, l.phase === "indexing" ? "…" + Math.floor(l.done / 50) : [l.files, l.chunks], state.chat.state].join("|");
+    if (now === drawn) return;
+    drawn = now;
+    api("library/files").then((r) => {
+      const typed = files.querySelector("input")?.value;
+      if (now !== drawn) return;
+      const parts = docList(r.files, row);
+      files.replaceChildren(h("h2", L.files), ...parts);
+      if (typed) {
+        parts[0].value = typed;
+        parts[0].dispatchEvent(new Event("input"));
+      }
+    }).catch((e) => toast(e.message));
+  };
   const info = live(h("div"), (s) => [s.library, s.config, s.chat.state, s.embed], (state) => {
     const l = state.library;
     const bar = (d, t) => h("div.bar", h("i", { style: `width:${t ? (100 * d) / t : 0}%` }));
     let status;
     if (l.phase === "indexing") status = [h("div", L.indexing(num(l.done), num(l.total), l.name)), bar(l.done, l.total)];
+    else if (l.phase === "ocr") status = [h("div", L.ocr(num(l.done), num(l.total), l.name)), bar(l.done, l.total)];
     else if (state.config.embed_device === "off") status = h("div.muted", L.embedOff);
     else if (state.embed.state === "error") status = [h("div.error", state.embed.error), h("button.link", { onclick: act(() => api("restart", {})) }, T.restart)];
     else if (l.embedded < l.chunks && state.embed.state === "stopped") status = h("div.muted", L.embedWaits(num(l.embedded), num(l.chunks)));
@@ -86,7 +113,7 @@ export function libraryPage() {
       ? h("details.card", h("summary", title, h("span.tag", num(files.length))), help && h("p.small.muted", help), h("ul.files.small", files.map((f) => h("li", f))))
       : null;
     return [h("div.card", h("div.row", h("strong.grow", { style: "overflow-wrap:anywhere" }, l.dir), h("span.muted", L.summary(num(l.files), num(l.chunks)))), status),
-      l.error && h("p.error", l.error), list(L.textless, L.textlessHelp, l.textless), list(L.failed, "", l.failed)];
+      l.error && h("p.error", l.error), list(L.textless, state.settings.ocr === "off" ? L.textlessOff : l.ocr_missing ? L.textlessMissing : L.textlessHelp, l.textless), list(L.failed, "", l.failed)];
   });
   const over = (on) => (e) => {
     e.preventDefault();
@@ -97,7 +124,7 @@ export function libraryPage() {
     ondrop: async (e) => {
       over(false)(e);
       const files = [...e.dataTransfer.files];
-      const good = files.filter((f) => /\.(pdf|docx|md|txt)$/i.test(f.name));
+      const good = files.filter((f) => /\.(pdf|docx|pptx|xlsx|epub|html?|md|txt)$/i.test(f.name));
       if (good.length < files.length) toast(L.unsupported);
       let added = 0;
       for (const f of good) {
@@ -116,8 +143,14 @@ export function libraryPage() {
         if (added) toast(L.uploaded(added));
       }) }, L.add),
       h("button.btn", { onclick: act(() => api("folder", { key: "library_dir" })) }, L.choose)),
-    drop, info.root);
-  return { root, update: info.update };
+    drop, info.root, files);
+  return {
+    root,
+    update(state) {
+      info.update(state);
+      updateFiles(state);
+    },
+  };
 }
 
 // -- modeller --------------------------------------------------------------------
@@ -218,6 +251,7 @@ const CHOICES = {
   backend: ["auto", "cuda", "vulkan", "rocm", "cpu"],
   kv_type: ["auto", "f16", "q8_0", "q4_0"],
   flash_attn: ["auto", "on", "off"],
+  ocr: ["on", "off"],
   check_updates: ["on", "off"],
   model_updates: ["notify", "install", "off"],
 };
@@ -267,6 +301,13 @@ export function settingsPage(app) {
     memory.replaceChildren(
       h("div.small" + (cfg.fits ? ".muted" : ".error"), S.vram(g(cfg.vram_used), g(cfg.vram_total)) + (cfg.fits ? "" : ". " + S.over)),
       h("div.bar" + (cfg.fits ? "" : ".over"), h("i", { style: `width:${percent}%` })));
+  }
+
+  function instructions() {
+    const [name, help] = S.fields.instructions;
+    return h("div.card.fields", h("div.field.wide", h("label", { htmlFor: "instructions" }, name),
+      h("textarea", { id: "instructions", rows: 3, maxLength: 2000, value: saved.instructions, oninput: (e) => changed("instructions", e.target.value.trim()) }),
+      h("div.help", help)));
   }
 
   function field(key) {
@@ -339,9 +380,9 @@ export function settingsPage(app) {
       h("details", h("summary", S.advanced),
         group(S.groups.chat, ["kv_type", "gpu_layers", "flash_attn", "threads"]),
         group(S.groups.embed, ["embed_threads"]))),
-    sampling: h("div", group("", ["temperature", "top_p", "presence_penalty", "repeat_penalty", "max_tokens"])),
+    sampling: h("div", instructions(), group("", ["temperature", "top_p", "presence_penalty", "repeat_penalty", "max_tokens"])),
     llama: h("div", runtime.root),
-    app: h("div", version.root, group("", ["check_updates", "model_updates"])),
+    app: h("div", version.root, group("", ["ocr", "check_updates", "model_updates"])),
   };
   // Kaydedilmemiş değişiklikler sekme değişince kaybolmaz: hepsi sayfada durur, biri görünür
   const tabButtons = Object.fromEntries(Object.keys(tabs).map((key) => [key, h("button", { onclick: () => open(key) }, S.tabs[key])]));

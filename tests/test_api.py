@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import json
 import sqlite3
 import subprocess
@@ -9,13 +10,16 @@ import time
 from pathlib import Path
 
 import fake_llama
+import pypdfium2
+import pypdfium2.raw as raw
 import pytest
 from starlette.testclient import TestClient
 
-from bilge_kagan import api, hardware, llama, webtools
+from bilge_kagan import api, hardware, llama, ocr, pdfpage, runtime, webtools
 from bilge_kagan import engine as engine_module
 from bilge_kagan.engine import Engine
 from bilge_kagan.library import LibraryService
+from bilge_kagan.store import Store
 
 TEXT = "Entropi bir sistemin düzensizliğinin ölçüsüdür. Yalıtılmış sistemde entropi azalmaz."
 
@@ -251,12 +255,32 @@ def test_downloaded_files_are_shown_in_explorer(client, engine, monkeypatch):
     assert opened.pop().startswith(client.get("/api/state").json()["runtime_dir"])
 
 
-def test_model_tried_with_a_new_runtime_is_not_loaded_twice(client, engine, monkeypatch):
-    starts, start = [], llama.Server.start
-    monkeypatch.setattr(llama.Server, "start", lambda self, *a: starts.append(self.name) or start(self, *a))
-    engine._check_runtime("b13435-cpu")
-    engine._load()
-    assert starts == ["chat"] and engine.ctx and engine.chat.state == "ready"
+def test_runtime_update_does_not_load_the_model(client, engine, monkeypatch):
+    """Yüklü olmayan model güncellemeyle yüklenmez; yüklü olan yeni sürümle bir kez yeniden açılır."""
+    starts, start, runs = [], llama.Server.start, []
+    monkeypatch.setattr(
+        llama.Server, "start", lambda self, exe, *a: starts.append((self.name, exe.parent.name)) or start(self, exe, *a)
+    )
+    monkeypatch.setattr(engine_module.subprocess, "run", lambda command, **k: runs.append(command[1:]))
+
+    def update(tag):
+        monkeypatch.setattr(runtime, "latest_release", lambda: {"tag": tag})
+        folder = engine.runtime.root / f"{tag}-cpu"
+        folder.mkdir()
+        (folder / "llama-server.exe").write_bytes(b"")
+        monkeypatch.setattr(engine.runtime, "_missing", lambda release, backend: ([], folder, ""))
+        assert client.post("/api/runtime/update", json={}).status_code == 200
+        wait(lambda: engine.settings["runtime"] == folder.name)
+        wait(lambda: not any(t.name in ("runtime-finish", "load") for t in threading.enumerate()))
+
+    engine.eject()
+    update("b2")
+    assert runs == [["--version"]] and not starts and engine.chat.state == "stopped"
+    engine.start()
+    wait(lambda: engine.chat.state == "ready")
+    starts.clear()
+    update("b3")
+    assert sorted(starts) == [("chat", "b3-cpu"), ("embed", "b3-cpu")] and engine.chat.state == "ready"
 
 
 def test_model_chosen_during_setup_becomes_the_one_to_use(home, tmp_path, monkeypatch):
@@ -344,3 +368,222 @@ def test_eject_cancels_loading(engine, monkeypatch):
     wait(lambda: opened)
     engine.eject()
     assert opened == ["embed"] and engine.chat.state == engine.embed.state == "stopped"
+
+
+def test_question_is_edited(client, engine):
+    chat_id = ask(client, text="Entropi nedir")[0]["id"]
+    ask(client, chat=chat_id, text="Enerji nedir", again=True)
+    messages = client.get(f"/api/chats/{chat_id}").json()["messages"]
+    assert [m["content"] for m in messages if m["role"] == "user"] == ["Enerji nedir"] and len(messages) == 2
+
+
+def test_question_is_kept_when_the_model_is_not_ready(client, engine):
+    chat_id = ask(client, text="Entropi nedir")[0]["id"]
+    engine.eject()
+    assert ask(client, chat=chat_id, again=True)[-1]["type"] == "busy"
+    assert len(client.get(f"/api/chats/{chat_id}").json()["messages"]) == 2
+
+
+def test_chat_limited_to_a_document(client, engine, tmp_path):
+    other = tmp_path / "library" / "tarih.md"
+    other.write_text("Entropi sözcüğünü Clausius 1865 yılında kullandı.", encoding="utf-8")
+    engine.library.wake()
+    wait(lambda: engine.library.status()["embedded"] == 2)
+    files = client.get("/api/library/files").json()["files"]
+    assert [f["path"] for f in files] == ["fizik.md", "tarih.md"] and all(f["chunks"] == 1 for f in files)
+
+    def sources(events):
+        return {s["path"] for e in events if e["type"] == "tool_result" for s in e["sources"]}
+
+    events = ask(client, text="Entropi nedir", docs=["tarih.md"])
+    chat_id = events[0]["id"]
+    assert sources(events) == {"tarih.md"}
+    assert client.get(f"/api/chats/{chat_id}").json()["docs"] == ["tarih.md"]
+    client.patch(f"/api/chats/{chat_id}", json={"docs": ["fizik.md"]})
+    assert sources(ask(client, chat=chat_id, text="Entropi nedir")) == {"fizik.md"}
+    summary = ask(client, chat=chat_id, text="Bu belgeyi özetle")
+    assert next(e for e in summary if e["type"] == "tool")["name"] == "summarize" and summary[-1]["type"] == "done"
+
+    ask(client, text="Özetle", docs=["tarih.md"])
+    assert client.get("/api/chats?q=ozet: tar").json()["chats"][0]["title"] == "Özet: tarih"
+
+    client.patch(f"/api/chats/{chat_id}", json={"docs": ["../gizli.md"]})
+    assert "bulunamadı" in ask(client, chat=chat_id, text="Entropi nedir")[-1]["text"]
+    assert client.post("/api/open", json={"doc": "../gizli.md"}).status_code == 400
+
+
+def test_new_file_types_are_kept_apart_from_local_library(client, engine, tmp_path):
+    page = tmp_path / "library" / "sayfa.html"
+    page.write_text("<p>Kuantum dolanıklığı uzak parçacıkları bağlar.</p>", encoding="utf-8")
+    engine.library.wake()
+    wait(lambda: engine.library.status()["files"] == 2)
+    assert engine.library.search("Kuantum dolanıklığı", 3)[0]["path"] == "sayfa.html"
+    with engine.library.lock:
+        rows = engine.library.lib.conn.execute("SELECT kind FROM docs ORDER BY path").fetchall()
+    assert [r["kind"] for r in rows] == ["text", "office"]
+    page.unlink()
+    engine.library.wake()
+    wait(lambda: engine.library.status()["files"] == 1)
+
+
+def test_chat_is_exported(engine, tmp_path):
+    dialogs, asked = api.Dialogs(), []
+    out = tmp_path / "sohbet.md"
+    dialogs.save = lambda name: asked.append(name) or str(out)
+    c = TestClient(api.create(engine, "anahtar", dialogs), base_url="http://127.0.0.1")
+    c.get("/?token=anahtar")
+    chat_id = engine.store.create("Isı/iş nedir?")
+    engine.store.add(chat_id, "user", "Isı nedir?")
+    source = {"n": 1, "type": "library", "title": "Fizik", "path": "f.pdf", "page": 3}
+    unused = {"n": 2, "type": "web", "title": "Web", "url": "https://a.example"}
+    engine.store.add(chat_id, "assistant", "Enerji [1].", {"sources": [source, unused]})
+    assert c.post(f"/api/chats/{chat_id}/export").json()["saved"] == str(out)
+    text = out.read_text(encoding="utf-8")
+    assert "## Soru\n\nIsı nedir?" in text and "- [1] Fizik (f.pdf, s. 3)" in text and "a.example" not in text
+    assert asked == ["Isı iş nedir.md"]
+    dialogs.save = lambda name: ""
+    assert c.post(f"/api/chats/{chat_id}/export").json()["saved"] == ""
+    assert c.post("/api/chats/999/export").status_code == 404
+
+
+def pdf(path, text="", pages=1):
+    """Metinli PDF; metin verilmezse taranmış belge gibi boş sayfalar."""
+    doc = pypdfium2.PdfDocument.new()
+    for _ in range(pages):
+        page = doc.new_page(595, 842)
+        if text:
+            font = raw.FPDFText_LoadStandardFont(doc, b"Helvetica")
+            obj = raw.FPDFPageObj_CreateTextObj(doc, font, 20)
+            data = (text + "\0").encode("utf-16-le")
+            raw.FPDFText_SetText(obj, ctypes.cast(data, raw.FPDF_WIDESTRING))
+            raw.FPDFPageObj_Transform(obj, 1, 0, 0, 1, 50, 700)
+            raw.FPDFPage_InsertObject(page, obj)
+            page.gen_content()
+    doc.save(path)
+    doc.close()
+
+
+def test_scanned_pdf_is_recognized_once(client, engine, tmp_path, monkeypatch):
+    read = []
+    monkeypatch.setattr(ocr, "available", lambda: True)
+    monkeypatch.setattr(
+        ocr, "read_page", lambda path, n: read.append(n) or f"Kervansaray yolcuları ağırlardı, sayfa {n}."
+    )
+    client.post("/api/settings", json={"ocr": "off"})
+    pdf(tmp_path / "library" / "tarama.pdf", pages=2)
+    engine.library.wake()
+    wait(lambda: client.get("/api/state").json()["library"]["textless"] == ["tarama.pdf"])
+    assert not read
+    client.post("/api/settings", json={"ocr": "on"})
+    wait(lambda: not client.get("/api/state").json()["library"]["textless"])
+    assert {h["path"] for h in engine.library.search("kervansaray", 2)} == {"tarama.pdf"}
+
+    lib = engine.library.lib  # indeks yeniden kurulmuş gibi: sayfalar yeniden tanınmaz
+    with engine.library.lock:
+        doc = lib.conn.execute("SELECT id FROM docs WHERE path LIKE '%tarama.pdf'").fetchone()["id"]
+        lib._delete_chunks(doc)
+        lib.conn.execute("DELETE FROM docs WHERE id = ?", (doc,))
+        lib.conn.commit()
+        engine.library._signature = None
+    engine.library.wake()
+    wait(lambda: any(d["path"] == "tarama.pdf" and d["chunks"] for d in engine.library.documents()))
+    assert read == [1, 2]
+
+
+@pytest.mark.skipif(not ocr.available(), reason="Windows OCR yok")
+def test_windows_recognizes_text(tmp_path):
+    pdf(tmp_path / "a.pdf", "Kervansaray 1453")
+    assert "Kervansaray 1453" in ocr.read_page(tmp_path / "a.pdf", 1)
+
+
+def test_source_is_shown_on_its_pdf_page(client, engine, tmp_path):
+    pdf(tmp_path / "library" / "kervan.pdf", "Kervansaray yolculara barinak saglardi.", pages=2)
+    engine.library.wake()
+    wait(lambda: any(h["path"] == "kervan.pdf" for h in engine.library.search("kervansaray", 3)))
+    chunk = next(h["id"] for h in engine.library.search("kervansaray", 3) if h["path"] == "kervan.pdf")
+    assert client.get(f"/api/passage/{chunk}").json()["pages"] == 2
+    plain = client.get(f"/api/passage/{chunk}/1")
+    marked = client.get(f"/api/passage/{chunk}/1", params={"q": "Kervansaray yolculara barinak olurdu"})
+    assert plain.headers["content-type"] == "image/png" and plain.content.startswith(b"\x89PNG")
+    assert marked.status_code == 200 and marked.content != plain.content
+    assert client.get(f"/api/passage/{chunk}/9").status_code == 400
+
+
+def test_marked_sentence():
+    text = "İlk cümle başka. Köylüler topraklarını tefecilere kaptırdı. Son cümle."
+    start, length = pdfpage.find(text, "Köylülerin toprakları tefecilere geçti")
+    assert text[start : start + length] == "Köylüler topraklarını tefecilere kaptırdı."
+    assert pdfpage.find(text, "Bambaşka bir konu") is None
+
+
+def test_pinned_chats_come_first(client):
+    for text in ("birinci", "ikinci"):
+        ask(client, text=text)
+    second, first = client.get("/api/chats").json()["chats"]
+    client.patch(f"/api/chats/{first['id']}", json={"pinned": True})
+    assert [c["id"] for c in client.get("/api/chats").json()["chats"]] == [first["id"], second["id"]]
+
+
+def test_collections_and_prompts_are_saved(client):
+    client.post("/api/saved/collection", json={"name": " Tez ", "docs": ["a.pdf"]})
+    items = client.post("/api/saved/collection", json={"name": "Tez", "docs": ["a.pdf", "b.pdf"]}).json()["items"]
+    assert items == [{"name": "Tez", "data": ["a.pdf", "b.pdf"]}]
+    assert client.post("/api/saved/collection", json={"name": "Boş", "docs": []}).status_code == 400
+    assert client.post("/api/saved/baska", json={"name": "x", "text": "y"}).status_code == 400
+    client.post("/api/saved/prompt", json={"name": "Kısa", "text": "Kısaca anlat:"})
+    assert client.get("/api/saved/prompt").json()["items"] == [{"name": "Kısa", "data": "Kısaca anlat:"}]
+    assert client.request("DELETE", "/api/saved/prompt", json={"name": "Kısa"}).json()["items"] == []
+
+
+def make_cards(client, **body):
+    r = client.post("/api/decks/make", json={"count": 10, **body})
+    return [json.loads(line) for line in r.text.splitlines()]
+
+
+def test_cards_are_made_studied_and_exported(engine, tmp_path):
+    dialogs = api.Dialogs()
+    dialogs.save = lambda name: str(tmp_path / name)
+    c = TestClient(api.create(engine, "anahtar", dialogs), base_url="http://127.0.0.1")
+    c.get("/?token=anahtar")
+    c.post("/api/eject", json={})
+    assert make_cards(c, docs=["fizik.md"]) == [{"type": "error", "text": "Model yüklü değil. Önce modeli yükleyin."}]
+    c.post("/api/load", json={})
+    wait(lambda: engine.chat.state == "ready" and engine.library.status()["embedded"] == 1)
+
+    events = make_cards(c, docs=["fizik.md"])
+    deck_id = events[-1]["id"]
+    assert events[-1] == {"type": "deck", "id": deck_id, "made": 2}
+    deck = c.get(f"/api/decks/{deck_id}").json()
+    assert deck["name"] == "fizik" and deck["due"] == 2 and deck["cards"][0]["source"]["path"] == "fizik.md"
+    assert make_cards(c, deck=deck_id)[-2]["type"] == "error"  # aynı sorular yeniden eklenmez
+
+    card = deck["cards"][0]["id"]
+    c.patch(f"/api/cards/{card}", json={"known": True})
+    assert c.get("/api/decks").json()["decks"][0]["due"] == 1
+    c.patch(f"/api/cards/{card}", json={"known": False})
+    c.patch(f"/api/cards/{card}", json={"question": "Entropi\tnedir?", "answer": 'Bir "ölçü"'})
+    assert c.patch(f"/api/cards/{card}", json={"question": " ", "answer": "x"}).status_code == 400
+    c.post(f"/api/decks/{deck_id}/export", json={})
+    lines = (tmp_path / "fizik.txt").read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "#separator:tab" and lines[2] == '"Entropi\tnedir?"\t"Bir ""ölçü"""'
+    c.delete(f"/api/decks/{deck_id}")
+    assert c.get("/api/decks").json() == {"decks": []} and c.get(f"/api/decks/{deck_id}").status_code == 404
+
+
+def test_known_cards_are_asked_less_often(monkeypatch):
+    store, now = Store(), [1_000_000.0]
+    monkeypatch.setattr("bilge_kagan.store.time.time", lambda: now[0])
+    deck = store.add_deck("Deste", ["a.md"])
+    store.add_card(deck, "S", "C", {})
+    card = store.deck(deck)["cards"][0]["id"]
+    gaps = []
+    for _ in range(3):
+        store.grade(card, True)
+        due = store.deck(deck)["cards"][0]["due"]
+        store.grade(card, True)  # zamanından önce: değişmez
+        assert store.deck(deck)["cards"][0]["due"] == due
+        gaps.append(round((due - now[0]) / 86400))
+        now[0] = due
+    assert gaps == [1, 3, 7]
+    store.grade(card, False)
+    assert store.deck(deck)["cards"][0]["box"] == 0 and store.deck(deck)["due"] == 1
