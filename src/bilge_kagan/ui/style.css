@@ -63,7 +63,7 @@ p { margin: 0 0 10px; }
 .item.pinned .icon:nth-child(2) { display: block; color: var(--accent); }
 .snippet { display: block; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 #chats .none { padding: 6px 10px; }
-input[type=search] { width: 100%; border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 5px 10px; font-size: 14px; }
+input[type=search] { display: block; width: 100%; border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 5px 10px; font-size: 14px; }
 #search { margin-top: 12px; }
 .news { text-align: left; padding: 6px 10px 0; }
 .notes { white-space: pre-wrap; max-height: 220px; overflow-y: auto; }
