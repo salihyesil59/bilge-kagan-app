@@ -1,7 +1,7 @@
 import { copy, render } from "./markdown.js";
 import { speak } from "./speech.js";
 import { T } from "./tr.js";
-import { act, api, docList, h, icon, modelButton, openUrl, toast } from "./util.js";
+import { act, api, docList, dropFiles, FILES, finished, h, icon, modelButton, openUrl, toast, upload } from "./util.js";
 
 const C = T.chat;
 
@@ -14,7 +14,9 @@ export class ChatView {
     this.docs = []; // sohbetin sınırlandığı belgeler; boşsa bütün kütüphane
     this.editing = false; // yazı kutusundaki metin son sorunun yerine geçecek
     this.busy = false;
-    this.log = h("div", { id: "log" });
+    this.reading = false; // eklenen dosya aramaya hazırlanıyor
+    const drop = dropFiles(() => this.box, (files) => this.addFiles(files));
+    this.log = h("div", { id: "log", ...drop });
     this.notice = h("div.notice");
     this.input = h("textarea", {
       rows: 1, placeholder: C.placeholder, "aria-label": C.placeholder,
@@ -43,18 +45,24 @@ export class ChatView {
     ];
     this.pick = h("button.link.small", { title: C.docsHelp, onclick: act(() => this.pickDocs()) }, C.docs);
     this.prompts = h("button.link.small", { title: C.promptsHelp, onclick: act(() => this.pickPrompt()) }, C.prompts);
+    this.file = h("input", { type: "file", multiple: true, accept: FILES, hidden: true, onchange: act(async () => {
+      const files = [...this.file.files];
+      this.file.value = "";
+      await this.addFiles(files);
+    }) });
+    this.attach = h("button.link.small", { title: C.attachHelp, onclick: () => this.file.click() }, C.attach);
+    this.fileRow = h("div.step.busy", { hidden: true });
     this.docRow = h("div.docs", { hidden: true });
     this.editRow = h("div.notice", { hidden: true }, h("span.grow", C.editing), h("button.link.small", { onclick: () => this.stopEdit(true) }, T.cancel));
     this.plainNote = h("span.mode", { title: C.plainHelp, hidden: true }, C.plainNote);
-    this.root = [
-      this.log,
-      h("div", { id: "composer" }, this.notice, this.editRow, h("div.box", this.docRow, this.input, h("div.row",
-        this.modeRow,
-        this.pick,
-        this.prompts,
-        this.plainNote,
-        this.button))),
-    ];
+    this.box = h("div.box", this.fileRow, this.docRow, this.input, h("div.row",
+      this.modeRow,
+      this.attach,
+      this.pick,
+      this.prompts,
+      this.plainNote,
+      this.button), this.file);
+    this.root = [this.log, h("div", { id: "composer", ...drop }, this.notice, this.editRow, this.box)];
   }
 
   grow() {
@@ -79,14 +87,14 @@ export class ChatView {
         off ? modelButton(this.app, state, s === "starting" ? "button.btn" : "button.btn.primary") : "");
     }
     if (s !== "resting") this.woken = false;
-    this.button.disabled = !this.busy && s !== "ready" && s !== "resting";
+    this.button.disabled = !this.busy && (this.reading || (s !== "ready" && s !== "resting"));
     if (this.hello) this.hello.textContent = this.plain ? C.helloPlain : this.docs.length ? C.helloDocs : state.library.files ? C.helloLibrary(state.library.files) : C.helloEmpty;
   }
 
   setPlain(plain) {
     this.plain = plain;
     for (const label of this.modeRow) label.hidden = plain;
-    this.pick.hidden = plain;
+    this.pick.hidden = this.attach.hidden = plain;
     this.plainNote.hidden = !plain;
   }
 
@@ -108,6 +116,32 @@ export class ChatView {
         h("button.icon", { title: C.dropDoc(d), "aria-label": C.dropDoc(d), disabled: busy, onclick: () => this.setDocs(docs.filter((x) => x !== d)) }, icon("close")))),
       h("button.btn.mini", { title: C.summarizeHelp, disabled: busy, onclick: () => this.send(false, C.summaryText(docs.length)) }, C.summarize),
       h("button.btn.mini", { title: T.cards.makeHelp, disabled: busy, onclick: () => this.app.makeCards(docs) }, T.cards.make));
+  }
+
+  // Dosyaları kütüphaneye ekler, okunmalarını bekler ve sohbeti onlarla sınırlar
+  async addFiles(files) {
+    if (this.plain) return toast(C.attachPlain);
+    if (this.busy || this.reading) return toast(C.attachBusy);
+    const chat = this.id;
+    this.reading = true;
+    this.fileRow.textContent = C.reading(files.map((f) => f.name).join(", "));
+    this.fileRow.hidden = false;
+    this.update(this.app.state);
+    try {
+      const added = await upload(files);
+      let known = new Map();
+      for (let i = 0; i < 90 && !added.every((path) => known.has(path)); i++) { // büyük belgede bir dakikayı bulabilir
+        await new Promise((r) => setTimeout(r, i < 10 ? 300 : 700));
+        known = new Map((await api("library/files")).files.map((f) => [f.path, f.chunks]));
+      }
+      const ready = added.filter((path) => known.get(path));
+      if (ready.length < added.length) toast(C.unread(added.filter((path) => !known.get(path)).join(", ")));
+      if (ready.length && this.id === chat && !this.plain) this.setDocs([...new Set([...this.docs, ...ready])]);
+    } finally {
+      this.reading = false;
+      this.fileRow.hidden = true;
+      this.update(this.app.state);
+    }
   }
 
   async pickDocs() {
@@ -236,7 +270,16 @@ export class ChatView {
     const last = this.log.lastElementChild?.querySelector(".actions");
     if (last) last.append(
       h("button.icon.again", { onclick: () => this.send(true) }, C.again),
-      h("button.icon.again", { onclick: () => this.startEdit() }, C.edit));
+      h("button.icon.again", { onclick: () => this.startEdit() }, C.edit),
+      h("button.icon.again", { title: C.printHelp, onclick: () => this.print() }, C.print));
+  }
+
+  // Yazdırma penceresini açar; belge adı, PDF için önerilen dosya adıdır
+  print() {
+    const title = document.title;
+    document.title = document.querySelector("#chats .item.active > button")?.title || title;
+    window.print();
+    document.title = title;
   }
 
   // again: son soruyu yeniden sorar. preset: yazı kutusundaki yerine gönderilecek metin
@@ -296,7 +339,17 @@ export class ChatView {
       this.setBusy(false);
       this.showAgain();
       this.app.refreshChats();
+      finished();
     }
+  }
+
+  // Sohbetin bu cevaba kadarki kopyasını açar; eskisi olduğu gibi kalır
+  async branch(answer) {
+    const answers = [...this.log.querySelectorAll(".answer")].indexOf(answer) + 1;
+    const { id } = await api(`chats/${this.id}/copy`, { answers });
+    await this.app.go("chat", id);
+    await this.app.refreshChats();
+    toast(C.branched);
   }
 
   setBusy(busy) {
@@ -427,6 +480,7 @@ class Answer {
       h("button.icon", { onclick: () => copy(this.text) }, T.copy),
       h("button.icon", { title: C.speakHelp, onclick: (e) => speak(this.body, e.currentTarget) }, C.speak),
       h("button.icon", { title: C.toCardHelp, onclick: act(() => this.toCard()) }, C.toCard),
+      h("button.icon", { title: C.branchHelp, onclick: act(() => this.view.branch(this.root)) }, C.branch),
     ] : ""));
   }
 

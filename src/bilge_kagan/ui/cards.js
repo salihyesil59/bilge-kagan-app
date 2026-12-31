@@ -1,7 +1,7 @@
 import { showSource } from "./chat.js";
 import { render } from "./markdown.js";
 import { T } from "./tr.js";
-import { act, api, docList, h, icon, num, toast } from "./util.js";
+import { act, api, docList, finished as notify, h, icon, num, toast } from "./util.js";
 
 const K = T.cards;
 
@@ -34,6 +34,7 @@ async function make(body, finished) {
   }
   making.on = false;
   making.listener();
+  notify();
   finished(deck);
 }
 
@@ -76,14 +77,23 @@ export function cardsPage(app, docs) {
 
   async function decks() {
     makeButtons.clear();
-    const [{ decks: list }, { files }] = await Promise.all([api("decks"), api("library/files")]);
+    const [{ decks: list, studied }, { files }] = await Promise.all([api("decks"), api("library/files")]);
     const chosen = new Set(docs);
     files.sort((a, b) => chosen.has(b.path) - chosen.has(a.path));
     const count = amount();
+    const due = list.filter((d) => d.due);
     show(h("h1", T.cards.title), h("p.muted", K.lead), status,
+      studied.week > 0 && h("p.small.muted", K.studied(studied)),
+      due.length > 1 && h("div.row.today", h("button.btn.primary", { onclick: act(() => study(null)) }, K.today(num(due.reduce((n, d) => n + d.due, 0))))),
       list.map((d) => h("div.card", h("div.row",
         h("button.deck.grow", { onclick: act(() => openDeck(d.id)) }, h("strong", d.name), h("span.small.muted", K.summary(num(d.total), num(d.due)))),
         h("button.btn" + (d.due ? ".primary" : ""), { onclick: act(() => study(d.id)) }, K.study)))),
+      h("div.row.today", h("button.btn", { title: K.importHelp, onclick: act(async () => {
+        const r = await api("decks/import", {});
+        if (!r.deck) return;
+        await openDeck(r.deck);
+        toast(K.imported(num(r.count)));
+      }) }, K.import)),
       h("h2", K.create), h("p.small.muted", K.createLead),
       docList(files.filter((f) => f.chunks), (f) => h("label.doc", h("input", {
         type: "checkbox", checked: chosen.has(f.path),
@@ -164,8 +174,10 @@ export function cardsPage(app, docs) {
   };
 
   // Zamanı gelen kartları sorar; bilinmeyen kart aynı oturumda yeniden gelir. Gelen yoksa destenin hepsi çalışılır.
+  // id null: bütün destelerde zamanı gelenler
   async function study(id) {
-    const deck = await api("decks/" + id);
+    const deck = await api(id ? "decks/" + id : "cards/due");
+    const leave = act(() => (id ? openDeck(id) : decks()));
     const now = Date.now() / 1000;
     const due = deck.cards.filter((c) => c.due <= now);
     const queue = due.length ? due : [...deck.cards];
@@ -177,7 +189,7 @@ export function cardsPage(app, docs) {
     const missed = new Set();
     let known = 0;
     const end = () => show(h("div.study", h("h1", K.finished), h("p.muted", K.result(total, total - missed.size)),
-      h("div.row.center", h("button.btn.primary", { onclick: act(() => openDeck(id)) }, K.toDeck), h("button.btn", { onclick: act(decks) }, K.back))));
+      h("div.row.center", id && h("button.btn.primary", { onclick: leave }, K.toDeck), h("button.btn", { onclick: act(decks) }, K.back))));
     const next = () => {
       const card = queue.shift();
       if (!card) return end();
@@ -210,7 +222,7 @@ export function cardsPage(app, docs) {
         answer.hidden = marks.hidden = false;
         reveal.hidden = true;
       };
-      show(h("div.row", h("button.link.small", { onclick: act(() => openDeck(id)) }, K.quit), h("span.small.muted.right", K.progress(known, total))),
+      show(h("div.row", h("button.link.small", { onclick: leave }, K.quit), h("span.small.muted.right", K.progress(known, total))),
         h("div.bar", h("i", { style: `width:${(100 * known) / total}%` })),
         h("div.study", h("div.ask", render(card.question, () => null)), answer, h("div.row.center", reveal), marks, h("p.small.muted", K.keys)));
       view = { keys: (e) => {

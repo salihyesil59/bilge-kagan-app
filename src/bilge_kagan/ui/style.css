@@ -107,7 +107,15 @@ details.card[open] > summary { margin-bottom: 8px; }
 .hero { text-align: center; margin-bottom: 24px; }
 .hero .rune { font-size: 32px; line-height: 1.7; }
 
+.librarysearch { margin-block: 14px; }
+.found { margin-top: 10px; }
+.found:empty { margin: 0; }
+.hit { display: block; width: 100%; text-align: left; overflow-wrap: anywhere; }
+.hit:hover { border-color: var(--accent); }
+mark { background: var(--accent-soft); color: var(--accent); border-radius: 3px; padding: 0 2px; }
+
 /* Kartlar */
+.row.today { margin-block: 14px; }
 .deck { border: 0; background: none; padding: 0; text-align: left; }
 .deck span { display: block; }
 .amount { width: auto; }
@@ -184,7 +192,8 @@ details > summary { cursor: pointer; font-weight: 600; margin: 24px 0 8px; }
 #composer { padding: 8px 24px 16px; }
 #composer > * { max-width: 780px; margin: 0 auto; }
 .box { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; }
-.box:focus-within { border-color: var(--accent); }
+.box:focus-within, .box.over { border-color: var(--accent); }
+.box.over { background: var(--accent-soft); }
 .box textarea { width: 100%; border: 0; outline: 0; resize: none; background: none; max-height: 220px; display: block; }
 .docs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
 .chip { display: inline-flex; align-items: center; max-width: 260px; font-size: 13px; border-radius: 99px; padding: 1px 4px 1px 11px; background: var(--accent-soft); color: var(--accent); }
@@ -221,3 +230,12 @@ details > summary { cursor: pointer; font-weight: 600; margin: 24px 0 8px; }
 
 @media (max-width: 1000px) { #panel { position: fixed; inset: 0 0 0 auto; box-shadow: -8px 0 30px #0004; } #side { width: 200px; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+
+/* Yazdırma: yalnızca sorular, cevaplar ve kaynaklar, açık renklerle */
+@media print {
+  :root { color-scheme: light !important; zoom: 1 !important; --bg: #fff; }
+  html, body, #main, #log { display: block; height: auto; overflow: visible; padding: 0; }
+  #side, #panel, #composer, #toast, .actions, .think, .step, .md pre .icon { display: none !important; }
+  .md pre, .md table, .katex-display, .user { break-inside: avoid; }
+  .md pre { white-space: pre-wrap; }
+}

@@ -62,6 +62,9 @@ export async function api(path, body, method) {
   return data;
 }
 
+// Uzun süren iş bitti: kullanıcı başka bir penceredeyse görev çubuğundaki simge yanıp söner
+export const finished = () => document.hasFocus() || api("notify", {}).catch((e) => toast(e.message));
+
 let timer;
 export function toast(text) {
   const el = document.getElementById("toast");
@@ -87,6 +90,37 @@ export function act(fn) {
 }
 
 export const fold = (text) => text.toLocaleLowerCase("tr").replace(/ı/g, "i").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+export const FILES = ".pdf,.docx,.pptx,.xlsx,.epub,.html,.htm,.md,.txt";
+
+// Dosyaları kütüphaneye ekler; eklenenlerin kütüphanedeki adlarını döndürür
+export async function upload(files) {
+  const good = [...files].filter((f) => FILES.split(",").some((end) => f.name.toLowerCase().endsWith(end)));
+  if (good.length < files.length) toast(T.lib.unsupported);
+  const added = [];
+  for (const f of good) {
+    const r = await fetch("/api/library/upload?name=" + encodeURIComponent(f.name), { method: "POST", body: f });
+    const data = await r.json();
+    if (r.ok) added.push(data.path);
+    else toast(data.error);
+  }
+  return added;
+}
+
+// Bırakılan dosyaları alan öğenin olayları; box, sürükleme sırasında işaretlenen öğe
+export function dropFiles(box, take) {
+  const over = (on) => (e) => {
+    e.preventDefault();
+    box().classList.toggle("over", on);
+  };
+  return {
+    ondragover: over(true), ondragleave: over(false),
+    ondrop: (e) => {
+      over(false)(e);
+      if (e.dataTransfer.files.length) take([...e.dataTransfer.files]).catch((err) => toast(err.message === "Failed to fetch" ? T.lost : err.message));
+    },
+  };
+}
 
 // Belge listesi: ada göre süzme kutusu ve row(belge) satırları. Büyük kütüphanede ilk 200 eşleşme gösterilir.
 export function docList(files, row) {

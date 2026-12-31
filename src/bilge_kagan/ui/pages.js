@@ -1,5 +1,6 @@
+import { showSource } from "./chat.js";
 import { T } from "./tr.js";
-import { act, api, docList, gb, h, icon, modelButton, num, openUrl, progress, toast } from "./util.js";
+import { act, api, docList, dropFiles, fold, gb, h, icon, modelButton, num, openUrl, progress, toast, upload } from "./util.js";
 
 // Her sayfa {root, update(state)}. update yalnızca görünen veri değişince çizer; böylece tıklamalar kaybolmaz.
 function live(root, pick, draw) {
@@ -70,6 +71,39 @@ export function setupPage() {
 
 // -- kütüphane -------------------------------------------------------------------
 
+// Belgelerin içinde arama: modelsiz de çalışır (kelimelerle); arama modeli yüklüyse anlamca yakın yerler de gelir
+function searchBox() {
+  const L = T.lib;
+  const results = h("div.found", { "aria-live": "polite" });
+  let asked = "";
+  let timer;
+  const find = async () => {
+    const query = input.value.trim();
+    if (query === asked) return;
+    asked = query;
+    if (query.length < 2) return results.replaceChildren();
+    try {
+      const { hits, words } = await api("library/search?q=" + encodeURIComponent(query));
+      if (query !== asked) return; // bu arada başka bir şey yazıldı
+      const marked = (text) => text.split(/([^\p{L}\p{N}]+)/u).map((w) => (w && words.some((x) => fold(w).startsWith(x)) ? h("mark", w) : w));
+      results.replaceChildren(...(hits.length
+        ? hits.map((s) => h("button.card.hit", { onclick: () => showSource(s, query) },
+          h("div.small.muted", s.path + (s.page ? `, ${T.chat.page(s.page)}` : "")), h("div", marked(s.text))))
+        : [h("p.small.muted", L.nothing)]));
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+  const input = h("input", {
+    type: "search", placeholder: L.search, "aria-label": L.search,
+    oninput: () => {
+      clearTimeout(timer);
+      timer = setTimeout(find, 350);
+    },
+  });
+  return h("div.librarysearch", input, results);
+}
+
 export function libraryPage(app) {
   const L = T.lib;
   const ask = (f, text) => act(() => app.askDocs([f.path], text));
@@ -78,7 +112,12 @@ export function libraryPage(app) {
     f.chunks > 0 && [h("button.btn.mini", { onclick: ask(f) }, L.ask),
       h("button.btn.mini", { title: T.chat.summarizeHelp, disabled: app.state.chat.state !== "ready", onclick: ask(f, T.chat.summaryText(1)) }, T.chat.summarize),
       h("button.btn.mini", { title: T.cards.makeHelp, onclick: act(() => app.makeCards([f.path])) }, T.cards.make)],
-    h("button.btn.mini", { onclick: act(() => api("open", { doc: f.path })) }, L.openFile));
+    h("button.btn.mini", { onclick: act(() => api("open", { doc: f.path })) }, L.openFile),
+    h("button.icon", { title: T.remove, "aria-label": `${f.path}: ${T.remove}`, onclick: act(async () => {
+      if (!confirm(L.confirmDelete(f.path))) return;
+      await api("library/delete", { doc: f.path });
+      toast(L.deleted);
+    }) }, icon("close")));
   const files = h("div");
   let drawn = "";
   // Belgeler durumla birlikte gelmez: yalnızca kütüphane değişince okunur
@@ -115,27 +154,11 @@ export function libraryPage(app) {
     return [h("div.card", h("div.row", h("strong.grow", { style: "overflow-wrap:anywhere" }, l.dir), h("span.muted", L.summary(num(l.files), num(l.chunks)))), status),
       l.error && h("p.error", l.error), list(L.textless, state.settings.ocr === "off" ? L.textlessOff : l.ocr_missing ? L.textlessMissing : L.textlessHelp, l.textless), list(L.failed, "", l.failed)];
   });
-  const over = (on) => (e) => {
-    e.preventDefault();
-    drop.classList.toggle("over", on);
-  };
-  const drop = h("div.drop", {
-    ondragover: over(true), ondragleave: over(false),
-    ondrop: async (e) => {
-      over(false)(e);
-      const files = [...e.dataTransfer.files];
-      const good = files.filter((f) => /\.(pdf|docx|pptx|xlsx|epub|html?|md|txt)$/i.test(f.name));
-      if (good.length < files.length) toast(L.unsupported);
-      let added = 0;
-      for (const f of good) {
-        const r = await fetch("/api/library/upload?name=" + encodeURIComponent(f.name), { method: "POST", body: f });
-        if (r.ok) added++;
-        else toast((await r.json()).error);
-      }
-      if (added) toast(L.uploaded(added));
-    },
-  }, icon("upload"), L.drop);
-  const root = h("div.page", h("h1", T.library), h("p.muted", L.lead),
+  const drop = h("div.drop", dropFiles(() => drop, async (dropped) => {
+    const added = await upload(dropped);
+    if (added.length) toast(L.uploaded(added.length));
+  }), icon("upload"), L.drop);
+  const root = h("div.page", h("h1", T.library), h("p.muted", L.lead), searchBox(),
     h("div.row",
       h("button.btn.primary", { onclick: act(() => api("library/open", {})) }, L.open),
       h("button.btn", { onclick: act(async () => {

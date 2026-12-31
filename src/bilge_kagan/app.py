@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import traceback
+from ctypes import wintypes
 from pathlib import Path
 
 import uvicorn
@@ -38,6 +39,25 @@ def already_running() -> bool:
         user.ShowWindow(window, 9)
         user.SetForegroundWindow(window)
     return True
+
+
+class _Flash(ctypes.Structure):  # FLASHWINFO
+    _fields_ = [
+        ("size", wintypes.UINT),
+        ("window", wintypes.HWND),
+        ("flags", wintypes.DWORD),
+        ("count", wintypes.UINT),
+        ("timeout", wintypes.DWORD),
+    ]
+
+
+def flash() -> None:
+    """Pencere öne gelene kadar görev çubuğundaki simgesi dikkat çeker."""
+    user = ctypes.WinDLL("user32")
+    user.FindWindowW.restype = wintypes.HWND
+    if window := user.FindWindowW(None, TITLE):
+        flags = 0x2 | 0xC  # FLASHW_TRAY | FLASHW_TIMERNOFG
+        user.FlashWindowEx(ctypes.byref(_Flash(ctypes.sizeof(_Flash), window, flags, 3, 0)))
 
 
 def serve(engine: Engine, dialogs: api.Dialogs, port: int = 0, token: str = "") -> tuple[uvicorn.Server, str]:
@@ -75,6 +95,7 @@ def window(url: str, dialogs: api.Dialogs, engine: Engine) -> None:
         return (found if isinstance(found, str) else found[0]) if found else ""
 
     dialogs.file, dialogs.folder, dialogs.save = choose_files, choose_folder, choose_save
+    dialogs.flash = flash
     engine.updates.quit = win.destroy
     webview.start(gui="edgechromium", private_mode=True)
 

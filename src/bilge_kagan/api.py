@@ -3,6 +3,7 @@ bir program ya da tarayıcıda açık bir web sayfası uygulamayı kullanamaz.""
 
 from __future__ import annotations
 
+import csv
 import json
 import os
 import re
@@ -21,11 +22,11 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from bilge_kagan import __version__
-from bilge_kagan.agent import wants_summary
+from bilge_kagan.agent import MIN_SCORE, wants_summary
 from bilge_kagan.engine import Busy, Engine
 from bilge_kagan.library import SUFFIXES
 from bilge_kagan.paths import UI, home
-from bilge_kagan.store import anki, markdown
+from bilge_kagan.store import anki, markdown, read_cards
 
 COOKIE = "bilge_kagan"
 CSP = (
@@ -77,6 +78,7 @@ class Dialogs:
         self.file: Callable[[tuple[str, ...], bool], list[str]] = lambda types, many: []
         self.folder: Callable[[], str] = lambda: ""
         self.save: Callable[[str], str] = lambda name: ""  # önerilen adla kaydedilecek yer
+        self.flash: Callable[[], None] = lambda: None  # görev çubuğundaki simgeyi yakıp söndürür
 
 
 def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
@@ -222,10 +224,16 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
         except ValueError as e:
             return JSONResponse({"error": str(e)}, 400)
         engine.library.wake()
-        return JSONResponse({})
+        return JSONResponse({"path": f.name})
 
     def library_files(body, request):
         return {"files": engine.library.documents()}
+
+    def library_delete(body, request):
+        engine.library.delete(str(body.get("doc") or ""))
+
+    def library_search(body, request):
+        return engine.library.find(request.query_params.get("q", "")[:300], 20, MIN_SCORE)
 
     def passage(body, request):
         return engine.library.passage(int(request.path_params["chunk"]))
@@ -297,6 +305,13 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
             m["data"].pop("trace", None)
         return {"messages": messages, "plain": engine.store.is_plain(chat_id), "docs": engine.store.docs(chat_id)}
 
+    def copy_chat(body, request):
+        return {"id": engine.store.copy(int(request.path_params["id"]), int(body.get("answers") or 0))}
+
+    def notify(body, request):
+        """Uzun iş, pencere arkadayken bitti."""
+        dialogs.flash()
+
     def export(body, request):
         """Sohbeti kullanıcının seçtiği yere Markdown olarak yazar; vazgeçerse saved boştur."""
         chat_id = int(request.path_params["id"])
@@ -334,7 +349,10 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
         return value
 
     def decks(body, request):
-        return {"decks": engine.store.decks()}
+        return {"decks": engine.store.decks(), "studied": engine.store.studied()}
+
+    def due_cards(body, request):
+        return {"cards": engine.store.due_cards()}
 
     def deck(body, request):
         deck_id = int(request.path_params["id"])
@@ -344,6 +362,25 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
             engine.store.rename_deck(deck_id, filled(body, "name", 120))
         else:
             return engine.store.deck(deck_id)
+
+    def import_deck(body, request):
+        """Anki'den metin olarak dışa aktarılmış ya da CSV dosyasından yeni deste."""
+        chosen = dialogs.file(("Kart dosyası (*.txt;*.csv;*.tsv)",), False)
+        if not chosen:
+            return {"deck": None, "count": 0}
+        path = Path(chosen[0])
+        raw = path.read_bytes()
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("cp1254", "replace")  # Excel'in Türkçe Windows'ta yazdığı CSV
+        try:
+            cards = read_cards(text)
+        except csv.Error as e:
+            raise ValueError("Bu dosyada kart bulunamadı.") from e
+        if not cards:
+            raise ValueError("Bu dosyada kart bulunamadı. Her satırda soru ve cevap iki ayrı sütunda olmalı.")
+        return {"deck": engine.store.import_deck(path.stem[:120], cards), "count": len(cards)}
 
     def export_deck(body, request):
         """Desteyi Anki'ye aktarılabilen bir metin dosyası olarak yazar."""
@@ -459,7 +496,9 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
             post("/api/update/{action}", update),
             post("/api/library/open", library_open),
             post("/api/library/add", library_add),
+            post("/api/library/delete", library_delete),
             Route("/api/library/files", action(library_files)),
+            Route("/api/library/search", action(library_search)),
             Route("/api/library/upload", library_upload, methods=["POST"]),
             Route("/api/passage/{chunk:int}", action(passage)),
             Route("/api/passage/{chunk:int}/{page:int}", page_image),
@@ -468,11 +507,15 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
             Route("/api/chats", action(chats)),
             Route("/api/chats/{id:int}", action(chat), methods=["GET", "PATCH", "DELETE"]),
             post("/api/chats/{id:int}/export", export),
+            post("/api/chats/{id:int}/copy", copy_chat),
+            post("/api/notify", notify),
             Route("/api/decks", action(decks)),
+            post("/api/decks/import", import_deck),
             Route("/api/decks/make", make_cards, methods=["POST"]),
             Route("/api/decks/{id:int}", action(deck), methods=["GET", "PATCH", "DELETE"]),
             post("/api/decks/{id:int}/export", export_deck),
             post("/api/cards", add_card),
+            Route("/api/cards/due", action(due_cards)),
             Route("/api/cards/{id:int}", action(card), methods=["PATCH", "DELETE"]),
             Route("/api/ask", ask, methods=["POST"]),
             post("/api/backup", backup),

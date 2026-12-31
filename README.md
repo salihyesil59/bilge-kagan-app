@@ -16,13 +16,14 @@ Windows 10/11 · MIT lisansı · Telemetri yok
 
 - **Belgelerinizden cevaplar.** PDF, Word, PowerPoint, Excel, EPUB, HTML, Markdown ve metin dosyalarınızı klasöre atın, sorunuzu sorun. Kaynağa tıklayınca ilgili bölüm yanda açılır; PDF'lerde sayfanın kendisi, dayanılan cümle işaretli olarak görünür.
 - **Taranmış PDF'leri de okur.** Görüntüden oluşan sayfaların metni arka planda, bilgisayarınızda tanınır.
-- **İstediğiniz belgeyle sınırlanır.** **Belge seç** ile sohbeti bir ya da birkaç belgeyle sınırlayın; cevap yalnızca onlardan gelir. Sık kullandığınız seçimleri koleksiyon olarak kaydedin.
+- **İstediğiniz belgeyle sınırlanır.** **Belge seç** ile sohbeti bir ya da birkaç belgeyle sınırlayın; cevap yalnızca onlardan gelir. Sık kullandığınız seçimleri koleksiyon olarak kaydedin. Dosyayı doğrudan sohbete de bırakabilirsiniz: kütüphaneye eklenir ve sohbet onunla sınırlanır.
+- **Belgelerin içinde arar.** Kütüphane sayfasından bütün belgelerinizin metninde arayın; bunun için modeli yüklemeniz gerekmez.
 - **Uzun belgeleri özetler.** **Özetle** seçili belgeyi baştan sona, gerekirse bölüm bölüm okur ve maddelerin yanına dayandığı yeri yazar.
 - **Güncel konularda web'e bakar.** Hava durumu ya da son sürüm gibi sorularda aramayı kendisi başlatır. Ne aradığını ve hangi sayfayı okuduğunu sohbette görürsünüz; isterseniz web'i tamamen kapatırsınız.
 - **Düz sohbet.** İsterseniz modelle araçsız konuşursunuz: kütüphane, web ve sistem mesajı olmadan, modelin kendi ayarlarıyla.
 - **Kendi sunucunuza bağlanır.** Modeller sayfasındaki **Dış sunucu** bölümüne adresi (ör. `127.0.0.1:8080`) ve gerekiyorsa API anahtarını yazın; Polystrata, Unsloth Studio, llama-server ya da LM Studio gibi OpenAI uyumlu bir sunucudaki modelle sohbet edin.
-- **Kartlarla çalıştırır.** **Kart hazırla** belgeden kaynaklı soru-cevap kartları çıkarır; bildiğiniz kartlar giderek seyrek sorulur. Kartları elle ya da sohbetteki bir cevaptan da ekleyebilir, desteleri Anki'ye aktarabilirsiniz.
-- **Sohbetler elinizin altında.** Sohbetlerde arayın, önemlileri üstte tutun, adlarını değiştirin, son sorunuzu düzeltin, Markdown olarak dışa aktarın. Ayarlar > Cevap üretimi'ndeki **Kişisel talimat** her cevapta dikkate alınır; sık yazdıklarınızı **Hazır istemler**'e kaydedebilirsiniz. Kısayollar: Ctrl+N yeni sohbet, Ctrl+K arama, Esc durdurma.
+- **Kartlarla çalıştırır.** **Kart hazırla** belgeden kaynaklı soru-cevap kartları çıkarır; bildiğiniz kartlar giderek seyrek sorulur. Kartları elle ya da sohbetteki bir cevaptan da ekleyebilir, desteleri Anki'ye aktarabilir, Anki ya da CSV dosyasından kart alabilirsiniz.
+- **Sohbetler elinizin altında.** Sohbetlerde arayın, önemlileri üstte tutun, adlarını değiştirin, son sorunuzu düzeltin, istediğiniz cevaptan ayrılıp kopyasında sürdürün, Markdown olarak dışa aktarın, yazdırın ya da PDF olarak kaydedin. Ayarlar > Cevap üretimi'ndeki **Kişisel talimat** her cevapta dikkate alınır; sık yazdıklarınızı **Hazır istemler**'e kaydedebilirsiniz. Kısayollar: Ctrl+N yeni sohbet, Ctrl+K arama, Esc durdurma.
 - **Sesli okur, yedek alır.** **Sesli oku** cevabı Windows'un Türkçe sesiyle okur. Ayarlar > Uygulama'dan sohbetlerinizi ve kartlarınızı tek dosyaya yedekleyebilir, açık ya da koyu görünümü ve yazı boyutunu seçebilirsiniz.
 - **Yerelde çalışır.** Model, belgeler ve sohbetler bilgisayarınızda kalır. Hesap ya da API anahtarı gerekmez.
 - **Ayar istemez.** Donanımınızı tanır; uygun modeli, bağlam boyutunu ve llama.cpp sürümünü seçer. Her ayarı sonradan elle değiştirebilirsiniz.

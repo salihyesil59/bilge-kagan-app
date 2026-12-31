@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import date, timedelta
 from pathlib import Path
 
 import fake_llama
@@ -15,11 +16,11 @@ import pypdfium2.raw as raw
 import pytest
 from starlette.testclient import TestClient
 
-from bilge_kagan import api, hardware, llama, ocr, pdfpage, runtime, webtools
+from bilge_kagan import api, hardware, library, llama, ocr, pdfpage, runtime, webtools
 from bilge_kagan import engine as engine_module
 from bilge_kagan.engine import Engine
 from bilge_kagan.library import LibraryService
-from bilge_kagan.store import Store
+from bilge_kagan.store import Store, anki, read_cards
 
 TEXT = "Entropi bir sistemin düzensizliğinin ölçüsüdür. Yalıtılmış sistemde entropi azalmaz."
 
@@ -146,8 +147,8 @@ def test_model_in_use_cannot_be_deleted(client, engine):
 def test_upload(client, engine, tmp_path):
     folder = tmp_path / "library"
     assert client.post("/api/library/upload?name=a.exe", content=b"x").status_code == 400
-    for _ in range(2):
-        assert client.post("/api/library/upload?name=../../not.txt", content=b"kuantum").status_code == 200
+    names = [client.post("/api/library/upload?name=../../not.txt", content=b"kuantum").json()["path"] for _ in range(2)]
+    assert names == ["not.txt", "not (2).txt"]
     assert sorted(p.name for p in folder.glob("*.*") if p.is_file()) == ["fizik.md", "not (2).txt", "not.txt"]
     wait(lambda: engine.library.status()["files"] == 3)
 
@@ -567,7 +568,7 @@ def test_cards_are_made_studied_and_exported(engine, tmp_path):
     lines = (tmp_path / "fizik.txt").read_text(encoding="utf-8").splitlines()
     assert lines[0] == "#separator:tab" and lines[2] == '"Entropi\tnedir?"\t"Bir ""ölçü"""'
     c.delete(f"/api/decks/{deck_id}")
-    assert c.get("/api/decks").json() == {"decks": []} and c.get(f"/api/decks/{deck_id}").status_code == 404
+    assert c.get("/api/decks").json()["decks"] == [] and c.get(f"/api/decks/{deck_id}").status_code == 404
 
 
 def test_known_cards_are_asked_less_often(monkeypatch):
@@ -646,4 +647,108 @@ def test_backup_of_an_old_version_is_upgraded(tmp_path):
     store = Store(tmp_path / "yeni.sqlite")
     store.restore(tmp_path / "eski.sqlite", tmp_path / "onceki.sqlite")
     assert store.chats()[0]["title"] == "Eski" and store.chats()[0]["pinned"] == 0 and store.decks() == []
+    store.conn.close()
+
+
+def test_documents_are_searched_without_a_model(client, engine, tmp_path):
+    engine.eject()
+    long = "Giriş cümlesi. " * 40 + "Işığın KIRILMASI Snell yasasıyla açıklanır."
+    (tmp_path / "library" / "optik.md").write_text(long, encoding="utf-8")
+    engine.library.wake()
+    wait(lambda: engine.library.status()["files"] == 2)
+    found = client.get("/api/library/search", params={"q": "ışığın kırılması nedir"}).json()
+    assert [h["path"] for h in found["hits"]] == ["optik.md"] and "kirilm" in found["words"]
+    text = found["hits"][0]["text"]
+    assert "KIRILMASI" in text and text.startswith("…") and len(text) < 330
+    assert client.get(f"/api/passage/{found['hits'][0]['chunk']}").status_code == 200
+    assert client.get("/api/library/search", params={"q": "fotosentez"}).json()["hits"] == []
+    for q in ("", '"', "%%", "( OR"):
+        assert client.get("/api/library/search", params={"q": q}).status_code == 200
+
+
+def test_due_cards_of_all_decks(client, engine):
+    decks = [engine.store.add_deck(name, []) for name in ("A", "B")]
+    for d in decks:
+        engine.store.add_card(d, f"S{d}", "C", {})
+    cards = client.get("/api/cards/due").json()["cards"]
+    assert [c["deck_id"] for c in cards] == decks and cards[0]["source"] == {}
+    client.patch(f"/api/cards/{cards[0]['id']}", json={"known": True})
+    assert [c["deck_id"] for c in client.get("/api/cards/due").json()["cards"]] == decks[1:]
+
+
+def test_document_is_sent_to_the_recycle_bin(client, engine, tmp_path, monkeypatch):
+    gone = []
+    monkeypatch.setattr(library, "recycle", lambda path: gone.append(path.name) or path.unlink())
+    assert client.post("/api/library/delete", json={"doc": "yok.md"}).status_code == 400
+    outside = tmp_path / "disarida.md"
+    outside.write_text(TEXT, encoding="utf-8")
+    assert client.post("/api/library/delete", json={"doc": "../disarida.md"}).status_code == 400
+    assert client.post("/api/library/delete", json={"doc": "fizik.md"}).status_code == 200
+    assert gone == ["fizik.md"] and outside.is_file()
+    wait(lambda: client.get("/api/library/files").json()["files"] == [])
+
+
+def test_locked_document_is_not_deleted(tmp_path):
+    path = tmp_path / "acik.md"
+    path.write_text("x", encoding="utf-8")
+    with path.open("rb"), pytest.raises(ValueError, match="silinemedi"):
+        library.recycle(path)
+    assert path.is_file()
+
+
+def test_cards_are_imported(engine, tmp_path):
+    dialogs, path = api.Dialogs(), tmp_path / "Tarih.txt"
+    dialogs.file = lambda types, many: [str(path)]
+    c = TestClient(api.create(engine, "anahtar", dialogs), base_url="http://127.0.0.1")
+    c.get("/?token=anahtar")
+    path.write_text(anki([{"question": "Ne\nzaman?", "answer": 'O "gün"'}]), encoding="utf-8")
+    r = c.post("/api/decks/import", json={}).json()
+    deck = c.get(f"/api/decks/{r['deck']}").json()
+    assert deck["name"] == "Tarih" and deck["due"] == 1
+    assert (deck["cards"][0]["question"], deck["cards"][0]["answer"]) == ("Ne\nzaman?", 'O "gün"')
+    path.write_bytes("Şehir;İl\nBafra;Samsun\n".encode("cp1254"))
+    r = c.post("/api/decks/import", json={}).json()
+    assert r["count"] == 2 and c.get(f"/api/decks/{r['deck']}").json()["cards"][0]["question"] == "Şehir"
+    path.write_text("tek sütun\n", encoding="utf-8")
+    assert c.post("/api/decks/import", json={}).status_code == 400
+
+
+def test_anki_columns_and_html():
+    text = (
+        "#separator:tab\n#html:true\n#guid column:1\n#notetype column:2\n#deck column:3\n#tags column:6\n"
+        "x1\tBasic\tDeste\tH<sub>2</sub>O &amp; tuz[sound:a.mp3]\tbir<br>iki\tetiket\n"
+        "x2\tBasic\tDeste\t\tboş soru\t\n"
+    )
+    assert read_cards(text) == [("H2O & tuz", "bir\niki")]
+    assert read_cards("a < b,c\n") == [("a < b", "c")]
+
+
+def test_chat_is_continued_in_a_copy(client, engine):
+    chat = ask(client, text="Entropi sistemin düzensizliğinin ölçüsüdür", docs=["fizik.md"])[0]["id"]
+    ask(client, chat=chat, text="İkinci soru")
+    before = client.get(f"/api/chats/{chat}").json()
+    new = client.post(f"/api/chats/{chat}/copy", json={"answers": 1}).json()["id"]
+    copy = client.get(f"/api/chats/{new}").json()
+    assert [m["content"] for m in copy["messages"]] == [m["content"] for m in before["messages"][:2]]
+    assert copy["docs"] == ["fizik.md"] and engine.store.title(new).endswith("(kopya)")
+    assert engine.store.history(new)[0]  # model önceki turu görür
+    ask(client, chat=new, text="Başka yön")
+    assert client.get(f"/api/chats/{chat}").json() == before
+    for answers in (0, 9):
+        assert client.post(f"/api/chats/{chat}/copy", json={"answers": answers}).status_code == 400
+    assert client.post("/api/chats/999/copy", json={"answers": 1}).status_code == 404
+
+
+def test_studied_days_are_counted(home):
+    store = Store()
+    assert store.studied() == {"known": 0, "missed": 0, "week": 0, "days": 0}
+    today = date.today()
+    for back in (1, 2, 4, 9):
+        store._run("INSERT INTO reviews VALUES (?, 2, 1)", ((today - timedelta(back)).isoformat(),))
+    assert store.studied() == {"known": 0, "missed": 0, "week": 9, "days": 2}  # bugün henüz çalışılmadı
+    store.add_card(store.add_deck("D", []), "S", "C", {})
+    card = store.due_cards()[0]["id"]
+    store.grade(card, False)
+    store.grade(card, True)
+    assert store.studied() == {"known": 1, "missed": 1, "week": 11, "days": 3}
     store.conn.close()

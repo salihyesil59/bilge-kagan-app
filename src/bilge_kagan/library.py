@@ -5,6 +5,7 @@ yazılmadığı sırada hesaplanır. Böylece büyük bir kütüphanede de ilk d
 
 from __future__ import annotations
 
+import ctypes
 import os
 import re
 import shutil
@@ -13,18 +14,22 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
+from ctypes import wintypes
 from pathlib import Path
+from types import SimpleNamespace
 
 from local_library.servers import common
 from local_library.servers.library import server as ll
 
 from bilge_kagan import extract, ocr, pdfpage
 from bilge_kagan.paths import home
+from bilge_kagan.store import fold
 
 SUFFIXES = {".pdf", ".docx", ".md", ".txt", *extract.READERS}
 KINDS = "('pdf', 'text', 'office')"  # SQL: klasördeki dosyalar (bkz. _Library._upsert_doc)
 CHECK_EVERY = 15  # saniye: klasörde değişiklik denetimi
 MIN_LETTERS = 20  # daha az harfi olan parça (sayfa numarası, "ii") her sorguya benzeyebilir, sonuçlara girmez
+EXCERPT = 320  # karakter: belgelerde aramada gösterilen metin
 SLICE = 1.0  # saniye: indeksleme bu aralıklarla aramalara yol verir
 
 
@@ -94,6 +99,29 @@ def free_name(folder: Path, name: str) -> Path:
         path = folder / f"{Path(name).stem} ({n}){Path(name).suffix}"
         n += 1
     return path
+
+
+class _FileOperation(ctypes.Structure):  # SHFILEOPSTRUCTW
+    _fields_ = [
+        ("window", wintypes.HWND),
+        ("function", wintypes.UINT),
+        ("source", ctypes.c_void_p),
+        ("target", ctypes.c_void_p),
+        ("flags", ctypes.c_ushort),
+        ("aborted", wintypes.BOOL),
+        ("names", ctypes.c_void_p),
+        ("title", wintypes.LPCWSTR),
+    ]
+
+
+def recycle(path: Path) -> None:
+    """Dosyayı Geri Dönüşüm Kutusu'na gönderir; kutusu olmayan sürücüde kalıcı silmeden önce Windows sorar."""
+    source = ctypes.create_unicode_buffer(f"{path}\0")  # iki boş karakterle biten liste
+    # FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI | FOF_WANTNUKEWARNING
+    operation = _FileOperation(function=3, source=ctypes.addressof(source), flags=0x4 | 0x10 | 0x40 | 0x400 | 0x4000)
+    failed = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(operation))
+    if failed or operation.aborted or path.exists():
+        raise ValueError("Dosya silinemedi. Başka bir programda açık olabilir.")
 
 
 class LibraryService:
@@ -345,6 +373,13 @@ class LibraryService:
         with self.lock:
             return self._checked(self._docs([doc])[0]["path"])
 
+    def delete(self, doc: str) -> None:
+        path = self.path_of(doc)
+        if not path.is_relative_to(self.folder.resolve()):
+            raise ValueError("Dosya kütüphane klasöründe değil.")
+        recycle(path)
+        self.wake()
+
     # -- arama -------------------------------------------------------------------
 
     def search(self, query: str, k: int, docs: list[str] | None = None) -> list[dict]:
@@ -368,6 +403,26 @@ class LibraryService:
             }
             for h in hits
         ]
+
+    def find(self, query: str, k: int, minimum: float) -> dict:
+        """Kullanıcının belgelerde araması: aranan kelimenin geçtiği ya da anlamca yakın (minimum) parçaların o
+        yerdeki metni. words, arayüzün işaretleyeceği kelime başlarıdır."""
+        words = [w for w in common._words(query) if w not in common.STOP_WORDS] or common._words(query)
+        words = sorted({fold(w)[: common.PREFIX_LETTERS] for w in words})
+        if not words:
+            return {"hits": [], "words": []}
+        pattern, found = re.compile(rf"\b(?:{'|'.join(map(re.escape, words))})"), []
+        for h in self.search(query, k):
+            text = " ".join(h["text"].split())
+            match = pattern.search(fold(text))
+            if not match and (h["score"] or 0) < minimum:
+                continue
+            start = max(0, match.start() - EXCERPT // 4) if match else 0
+            start = text.rfind(" ", 0, start) + 1  # kelimenin ortasından başlamasın
+            end = start + EXCERPT
+            excerpt = ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+            found.append({"chunk": h["id"], **{key: h[key] for key in ("title", "path", "page")}, "text": excerpt})
+        return {"hits": found, "words": words}
 
     @staticmethod
     def relevant(query: str, hit: dict, minimum: float) -> bool:
@@ -423,7 +478,8 @@ class LibraryService:
 
     @contextmanager
     def receive(self, name: str) -> Iterator:
-        """Eklenen dosyanın yazılacağı akış; yarım kalırsa kütüphanede iz bırakmaz."""
+        """Eklenen dosyanın yazılacağı akış; bitince name alanı dosyanın kütüphanedeki adıdır. Yarım kalırsa
+        kütüphanede iz bırakmaz."""
         name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(name).name).strip(". ")
         if Path(name).suffix.lower() not in SUFFIXES:
             raise ValueError("Yalnızca PDF, DOCX, PPTX, XLSX, EPUB, HTML, MD ve TXT dosyaları eklenebilir.")
@@ -431,8 +487,11 @@ class LibraryService:
         tmp = self.folder / f"{name}.ekleniyor"
         try:
             with tmp.open("wb") as f:
-                yield f
-            os.replace(tmp, free_name(self.folder, name))
+                out = SimpleNamespace(write=f.write, name="")
+                yield out
+            path = free_name(self.folder, name)
+            os.replace(tmp, path)
+            out.name = path.name
         finally:
             tmp.unlink(missing_ok=True)
 

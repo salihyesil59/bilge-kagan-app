@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import html
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import re
 import sqlite3
 import threading
 import time
+from datetime import date, timedelta
 from pathlib import Path
 
 from bilge_kagan.paths import home
@@ -52,6 +54,11 @@ CREATE TABLE IF NOT EXISTS cards (
     due REAL NOT NULL DEFAULT 0      -- yeniden sorulacağı an
 );
 CREATE INDEX IF NOT EXISTS cards_deck ON cards(deck_id, id);
+CREATE TABLE IF NOT EXISTS reviews (  -- gün gün çalışılan kartlar
+    day TEXT PRIMARY KEY,    -- yerel tarih: 2026-12-31
+    known INTEGER NOT NULL,
+    missed INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS notes (  -- uzun belgelerin bölüm notları (bkz. Agent._note)
     id INTEGER PRIMARY KEY,
     key TEXT UNIQUE NOT NULL,
@@ -102,6 +109,28 @@ def anki(cards: list[dict]) -> str:
     writer = csv.writer(out, delimiter="\t", lineterminator="\n")
     writer.writerows([c["question"], c["answer"]] for c in cards)
     return "#separator:tab\n#html:false\n" + out.getvalue()
+
+
+def read_cards(text: str) -> list[tuple[str, str]]:
+    """Anki'nin metin dışa aktarımı ya da CSV: her satırın ilk iki sütunu soru ve cevaptır."""
+    head, lines = {}, text.replace("\r\n", "\n").split("\n")
+    while lines and (m := re.match(r"#([a-z ]+):(.*)", lines[0])):  # Anki'nin "#separator:tab" gibi satırları
+        head[m.group(1)] = m.group(2).strip()
+        lines.pop(0)
+    names = {"tab": "\t", "comma": ",", "semicolon": ";", "pipe": "|", "space": " ", "colon": ":"}
+    named = head.get("separator", "")
+    first = next(filter(str.strip, lines), "")
+    separator = names.get(named.lower(), named) or next((s for s in "\t;," if s in first), "\t")
+    skipped = {int(v) - 1 for k, v in head.items() if k.endswith(" column") and v.isdigit()}  # etiket, deste adı…
+    cards = []
+    for row in csv.reader(io.StringIO("\n".join(lines), newline=""), delimiter=separator[0]):
+        cells = [c for i, c in enumerate(row) if i not in skipped]
+        if head.get("html") == "true":
+            cells = [html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"<br\s*/?>|</div>|</p>", "\n", c))) for c in cells]
+        cells = [re.sub(r"\[sound:[^\]]*\]", "", c).strip() for c in cells]
+        if len(cells) > 1 and cells[0] and cells[1]:
+            cards.append((cells[0][:1000], cells[1][:4000]))
+    return cards
 
 
 class Store:
@@ -196,6 +225,23 @@ class Store:
             (title, time.time(), int(plain), json.dumps(docs or [], ensure_ascii=False)),
         ).lastrowid
 
+    def copy(self, chat_id: int, answers: int) -> int:
+        """Sohbetin ilk answers cevabına kadarki kısmıyla yeni bir sohbet açar."""
+        title = self.title(chat_id)
+        kept, left = [], answers
+        for m in self.messages(chat_id):
+            if not left:
+                break
+            kept.append(m)
+            left -= m["role"] == "assistant"
+        if left or not kept:
+            raise ValueError("Bu cevap sohbette bulunamadı.")
+        new = self.create(title, self.is_plain(chat_id), self.docs(chat_id))
+        self.rename(new, f"{title[:112]} (kopya)")
+        for m in kept:
+            self.add(new, m["role"], m["content"], m["data"])
+        return new
+
     def is_plain(self, chat_id: int) -> bool:
         rows = self._all("SELECT plain FROM chats WHERE id = ?", (chat_id,))
         return bool(rows and rows[0]["plain"])
@@ -244,6 +290,11 @@ class Store:
     def cards_due(self) -> int:
         return self._all("SELECT COUNT(*) FROM cards WHERE due <= ?", (time.time(),))[0][0]
 
+    def due_cards(self) -> list[dict]:
+        """Bütün destelerden bugün tekrar edilecek kartlar."""
+        rows = self._all("SELECT * FROM cards WHERE due <= ? ORDER BY id", (time.time(),))
+        return [{**dict(r), "source": json.loads(r["source"])} for r in rows]
+
     def deck(self, deck_id: int) -> dict:
         rows = self._all("SELECT id, name, docs FROM decks WHERE id = ?", (deck_id,))
         if not rows:
@@ -271,6 +322,15 @@ class Store:
             (deck_id, question, answer, json.dumps(source, ensure_ascii=False)),
         )
 
+    def import_deck(self, name: str, cards: list[tuple[str, str]]) -> int:
+        with self.lock, self.conn:
+            deck_id = self.conn.execute("INSERT INTO decks (name, docs) VALUES (?, '[]')", (name,)).lastrowid
+            self.conn.executemany(
+                "INSERT INTO cards (deck_id, question, answer, source) VALUES (?, ?, ?, '{}')",
+                [(deck_id, *card) for card in cards],
+            )
+        return deck_id
+
     def edit_card(self, card_id: int, question: str, answer: str) -> None:
         self._run("UPDATE cards SET question = ?, answer = ? WHERE id = ?", (question, answer, card_id))
 
@@ -289,6 +349,27 @@ class Store:
             box = min(box + 1, len(INTERVALS))
             due = now + INTERVALS[box - 1] * 86400 - 3600 * 4  # ertesi gün biraz erken çalışılırsa da gelsin
         self._run("UPDATE cards SET box = ?, due = ? WHERE id = ?", (box, due, card_id))
+        self._run(
+            """INSERT INTO reviews VALUES (?, ?, ?)
+               ON CONFLICT(day) DO UPDATE SET known = known + excluded.known, missed = missed + excluded.missed""",
+            (date.today().isoformat(), int(known), int(not known)),
+        )
+
+    def studied(self) -> dict:
+        """Bugün ve son 7 günde verilen cevaplar; days, bugün ya da dün biten kesintisiz çalışma günleri."""
+        days = {date.fromisoformat(r["day"]): r for r in self._all("SELECT * FROM reviews")}
+        today = date.today()
+        week = [days[d] for d in (today - timedelta(n) for n in range(7)) if d in days]
+        last, streak = today if today in days else today - timedelta(1), 0
+        while last - timedelta(streak) in days:
+            streak += 1
+        now = days.get(today, {"known": 0, "missed": 0})
+        return {
+            "known": now["known"],
+            "missed": now["missed"],
+            "week": sum(r["known"] + r["missed"] for r in week),
+            "days": streak,
+        }
 
     def note(self, key: str) -> str:
         rows = self._all("SELECT text FROM notes WHERE key = ?", (key,))
