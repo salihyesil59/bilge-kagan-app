@@ -251,6 +251,8 @@ const CHOICES = {
   backend: ["auto", "cuda", "vulkan", "rocm", "cpu"],
   kv_type: ["auto", "f16", "q8_0", "q4_0"],
   flash_attn: ["auto", "on", "off"],
+  theme: ["system", "light", "dark"],
+  text_size: ["small", "normal", "large", "huge"],
   ocr: ["on", "off"],
   check_updates: ["on", "off"],
   model_updates: ["notify", "install", "off"],
@@ -308,6 +310,17 @@ export function settingsPage(app) {
     return h("div.card.fields", h("div.field.wide", h("label", { htmlFor: "instructions" }, name),
       h("textarea", { id: "instructions", rows: 3, maxLength: 2000, value: saved.instructions, oninput: (e) => changed("instructions", e.target.value.trim()) }),
       h("div.help", help)));
+  }
+
+  function backup() {
+    const B = S.backup;
+    return [h("h2", B.title), h("div.card", h("p.small.muted", B.help), h("div.row",
+      h("button.btn", { onclick: act(async () => {
+        if ((await api("backup", {})).saved) toast(B.saved);
+      }) }, B.save),
+      h("button.btn", { onclick: act(async () => {
+        if (confirm(B.confirm) && (await api("restore", {})).restored) location.reload();
+      }) }, B.restore)))];
   }
 
   function field(key) {
@@ -382,7 +395,7 @@ export function settingsPage(app) {
         group(S.groups.embed, ["embed_threads"]))),
     sampling: h("div", instructions(), group("", ["temperature", "top_p", "presence_penalty", "repeat_penalty", "max_tokens"])),
     llama: h("div", runtime.root),
-    app: h("div", version.root, group("", ["ocr", "check_updates", "model_updates"])),
+    app: h("div", version.root, group("", ["theme", "text_size", "ocr", "check_updates", "model_updates"]), backup()),
   };
   // Kaydedilmemiş değişiklikler sekme değişince kaybolmaz: hepsi sayfada durur, biri görünür
   const tabButtons = Object.fromEntries(Object.keys(tabs).map((key) => [key, h("button", { onclick: () => open(key) }, S.tabs[key])]));

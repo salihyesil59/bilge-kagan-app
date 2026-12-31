@@ -1,4 +1,5 @@
 import { copy, render } from "./markdown.js";
+import { speak } from "./speech.js";
 import { T } from "./tr.js";
 import { act, api, docList, h, icon, modelButton, openUrl, toast } from "./util.js";
 
@@ -422,7 +423,31 @@ class Answer {
           showSource(s, cite && citedText(cite));
         } }, `[${s.n}] ${label(s)}`))));
     }
-    this.foot.append(h("div.actions", this.text ? h("button.icon", { onclick: () => copy(this.text) }, T.copy) : ""));
+    this.foot.append(h("div.actions", this.text ? [
+      h("button.icon", { onclick: () => copy(this.text) }, T.copy),
+      h("button.icon", { title: C.speakHelp, onclick: (e) => speak(this.body, e.currentTarget) }, C.speak),
+      h("button.icon", { title: C.toCardHelp, onclick: act(() => this.toCard()) }, C.toCard),
+    ] : ""));
+  }
+
+  // Soruyu ve cevabı, düzenlenebilir bir bilgi kartı olarak panelde açar
+  async toCard() {
+    const K = T.cards;
+    const { decks } = await api("decks");
+    const used = [...this.text.matchAll(/\[(\d{1,3})\]/g)].map((m) => this.sources.get(Number(m[1]))).filter(Boolean);
+    const clean = this.text.replace(/\s*\[(\d{1,3})\]/g, (all, n) => (this.sources.has(Number(n)) ? "" : all));
+    const question = h("textarea", { rows: 3, maxLength: 1000, value: this.root.previousElementSibling?.textContent ?? "", "aria-label": K.question });
+    const answer = h("textarea", { rows: 10, maxLength: 4000, value: clean.slice(0, 4000), "aria-label": K.answer });
+    const name = h("input", { value: K.fromChat, maxLength: 120, "aria-label": K.deckName, hidden: decks.length > 0 });
+    const deck = h("select", { "aria-label": K.deck, onchange: () => (name.hidden = deck.value !== "") },
+      decks.map((d) => h("option", { value: d.id }, d.name)), h("option", { value: "" }, K.create));
+    const panel = openPanel(C.toCard, h("p.small.muted", K.shorten), h("div.newprompt",
+      h("label", K.question), question, h("label", K.answer), answer, h("label", K.deck), deck, name,
+      h("button.btn.primary", { onclick: act(async () => {
+        await api("cards", { deck: Number(deck.value) || null, name: name.value, question: question.value, answer: answer.value, source: used[0] });
+        panel.hidden = true;
+        toast(K.added);
+      }) }, T.save)));
   }
 }
 

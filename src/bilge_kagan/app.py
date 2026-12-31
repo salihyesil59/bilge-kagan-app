@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import traceback
+from pathlib import Path
 
 import uvicorn
 
@@ -68,7 +69,9 @@ def window(url: str, dialogs: api.Dialogs, engine: Engine) -> None:
         return (win.create_file_dialog(webview.FileDialog.FOLDER) or [""])[0]
 
     def choose_save(name: str) -> str:
-        found = win.create_file_dialog(webview.FileDialog.SAVE, save_filename=name, file_types=("Markdown (*.md)",))
+        suffix = Path(name).suffix
+        types = (f"{api.SAVED_AS[suffix]} (*{suffix})",)
+        found = win.create_file_dialog(webview.FileDialog.SAVE, save_filename=name, file_types=types)
         return (found if isinstance(found, str) else found[0]) if found else ""
 
     dialogs.file, dialogs.folder, dialogs.save = choose_files, choose_folder, choose_save

@@ -587,3 +587,63 @@ def test_known_cards_are_asked_less_often(monkeypatch):
     assert gaps == [1, 3, 7]
     store.grade(card, False)
     assert store.deck(deck)["cards"][0]["box"] == 0 and store.deck(deck)["due"] == 1
+
+
+def test_card_is_added_by_hand_and_from_a_chat(client, engine):
+    source = {"n": 1, "type": "library", "title": "fizik", "path": "fizik.md", "page": None, "chunk": 1, "text": "uzun"}
+    body = {"name": "Sohbetten", "question": "Entropi nedir?", "answer": "Düzensizliğin ölçüsü.", "source": source}
+    deck = client.post("/api/cards", json=body).json()["deck"]
+    assert client.post("/api/cards", json={"deck": deck, "question": "S", "answer": "C"}).json() == {"deck": deck}
+    found = client.get(f"/api/decks/{deck}").json()
+    assert found["name"] == "Sohbetten" and [c["question"] for c in found["cards"]] == ["Entropi nedir?", "S"]
+    assert found["cards"][0]["source"]["chunk"] == 1 and "text" not in found["cards"][0]["source"]
+    assert client.get("/api/state").json()["cards_due"] == 2
+    client.patch(f"/api/cards/{found['cards'][0]['id']}", json={"known": True})
+    assert client.get("/api/state").json()["cards_due"] == 1
+    assert client.post("/api/cards", json={"deck": deck, "question": " ", "answer": "C"}).status_code == 400
+    assert client.post("/api/cards", json={"deck": 999, "question": "S", "answer": "C"}).status_code == 404
+    made = client.post("/api/decks/make", json={"deck": deck, "count": 5}).text
+    assert "Önce belge seçin" in made  # belgesi olmayan deste
+
+
+def test_backup_is_restored(engine, home, tmp_path):
+    dialogs, path = api.Dialogs(), tmp_path / "yedek.sqlite"
+    dialogs.save = lambda name: str(path)
+    dialogs.file = lambda types, many: [str(path)]
+    c = TestClient(api.create(engine, "anahtar", dialogs), base_url="http://127.0.0.1")
+    c.get("/?token=anahtar")
+    kept = engine.store.create("Yedekteki sohbet")
+    engine.store.add(kept, "user", "İlk soru")
+    assert c.post("/api/backup", json={}).json() == {"saved": str(path)}
+    assert [p.name for p in tmp_path.glob("yedek*")] == ["yedek.sqlite"]
+    engine.store.delete(kept)
+    engine.store.create("Sonraki sohbet")
+    assert c.post("/api/restore", json={}).json() == {"restored": True}
+    assert [x["title"] for x in engine.store.search("ilk")] == ["Yedekteki sohbet"]
+    engine.store.create("Yazılabiliyor")
+    before = Store(home / "chats-onceki.sqlite")
+    assert [x["title"] for x in before.chats()] == ["Sonraki sohbet"]
+    before.conn.close()
+    engine.store.restore(home / "chats-onceki.sqlite", home / "chats-onceki.sqlite")  # geri yüklemeden vazgeçme
+    assert [x["title"] for x in engine.store.chats()] == ["Sonraki sohbet"]
+    engine.store.restore(home / "chats-onceki.sqlite", home / "chats-onceki.sqlite")
+
+    path.write_bytes(b"yedek degil" * 500)
+    assert c.post("/api/restore", json={}).status_code == 400
+    assert len(engine.store.chats()) == 2
+    with engine._answering:
+        assert c.post("/api/restore", json={}).status_code == 400
+
+
+def test_backup_of_an_old_version_is_upgraded(tmp_path):
+    old = sqlite3.connect(tmp_path / "eski.sqlite")
+    old.executescript(
+        """CREATE TABLE chats (id INTEGER PRIMARY KEY, title TEXT NOT NULL, updated REAL NOT NULL);
+        CREATE TABLE messages (id INTEGER PRIMARY KEY, chat_id INTEGER, role TEXT, content TEXT, data TEXT);
+        INSERT INTO chats VALUES (1, 'Eski', 1);"""
+    )
+    old.close()
+    store = Store(tmp_path / "yeni.sqlite")
+    store.restore(tmp_path / "eski.sqlite", tmp_path / "onceki.sqlite")
+    assert store.chats()[0]["title"] == "Eski" and store.chats()[0]["pinned"] == 0 and store.decks() == []
+    store.conn.close()

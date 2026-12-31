@@ -1,17 +1,11 @@
-/* Renkler gök (turkuaz) ve bozkır taşı tonlarından; açık ve koyu tema sistemden gelir. */
+/* Renkler gök (turkuaz) ve bozkır taşı tonlarından. Tema sistemden gelir; Ayarlar'dan seçilirse app.js color-scheme'i değiştirir. */
 :root {
-  --bg: #f6f5f2; --surface: #fffefb; --sunken: #eceae4; --line: #dcd8ce;
-  --text: #23282b; --muted: #656c6e; --accent: #0b6f78; --on-accent: #fff; --accent-soft: #dcecec;
-  --danger: #a63a2a; --ok: #2f7a4d;
+  --bg: light-dark(#f6f5f2, #15191b); --surface: light-dark(#fffefb, #1d2325); --sunken: light-dark(#eceae4, #111517);
+  --line: light-dark(#dcd8ce, #313a3d); --text: light-dark(#23282b, #e6e7e3); --muted: light-dark(#656c6e, #9ba4a5);
+  --accent: light-dark(#0b6f78, #5cc0c6); --on-accent: light-dark(#fff, #0c1c1e); --accent-soft: light-dark(#dcecec, #1f3a3d);
+  --danger: light-dark(#a63a2a, #ec8a78); --ok: light-dark(#2f7a4d, #7cc79a);
   --radius: 10px;
   color-scheme: light dark;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #15191b; --surface: #1d2325; --sunken: #111517; --line: #313a3d;
-    --text: #e6e7e3; --muted: #9ba4a5; --accent: #5cc0c6; --on-accent: #0c1c1e; --accent-soft: #1f3a3d;
-    --danger: #ec8a78; --ok: #7cc79a;
-  }
 }
 * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 [hidden] { display: none !important; }
@@ -59,6 +53,7 @@ p { margin: 0 0 10px; }
 .item.nav > button { display: flex; align-items: center; gap: 10px; color: var(--muted); }
 .item.nav.active > button, .item.nav:hover > button { color: var(--text); }
 .item.nav.active .ico { color: var(--accent); }
+.badge { margin-left: auto; font-size: 12px; line-height: 18px; border-radius: 99px; padding: 0 8px; background: var(--accent-soft); color: var(--accent); }
 .item:hover { background: color-mix(in srgb, var(--line) 55%, transparent); }
 .item.active { background: var(--surface); }
 .item .icon { display: none; padding: 2px 5px; }
@@ -219,8 +214,9 @@ details > summary { cursor: pointer; font-weight: 600; margin: 24px 0 8px; }
 .saverow input { flex: 1; min-width: 0; }
 .saverow { position: sticky; bottom: -18px; margin-top: 10px; padding: 10px 0 18px; background: var(--surface); }
 .saverow[hidden] { display: none; }
+.newprompt label { font-size: 13px; color: var(--muted); }
 .newprompt { display: grid; gap: 8px; justify-items: start; }
-.newprompt input, .newprompt textarea, .saverow input { width: 100%; border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 5px 10px; font-size: 14px; }
+.newprompt input, .newprompt select, .newprompt textarea, .saverow input { width: 100%; border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 5px 10px; font-size: 14px; }
 #toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 10px 18px; border-radius: 10px; max-width: 80vw; z-index: 5; }
 
 @media (max-width: 1000px) { #panel { position: fixed; inset: 0 0 0 auto; box-shadow: -8px 0 30px #0004; } #side { width: 200px; } }

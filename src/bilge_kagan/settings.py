@@ -43,6 +43,8 @@ DEFAULTS: dict = {
     "web_mode": "auto",
     "ocr": "on",  # taranmış PDF'lerin metni arka planda tanınsın: on | off
     "instructions": "",  # kullanıcının kalıcı notu; sistem mesajına eklenir
+    "theme": "system",  # system | light | dark
+    "text_size": "normal",  # small | normal | large | huge
     "check_updates": "on",  # açılışta uygulamanın yeni sürümüne bak: on | off
     "model_updates": "notify",  # açılışta Hugging Face'e bak: notify (haber ver) | install (kendiliğinden kur) | off
     "local_models": [],  # [{"id", "path", "name"}]
@@ -60,6 +62,8 @@ CHOICES = {
     "library_mode": {"auto", "on", "off"},
     "web_mode": {"auto", "on", "off"},
     "ocr": {"on", "off"},
+    "theme": {"system", "light", "dark"},
+    "text_size": {"small", "normal", "large", "huge"},
     "check_updates": {"on", "off"},
     "model_updates": {"notify", "install", "off"},
 }

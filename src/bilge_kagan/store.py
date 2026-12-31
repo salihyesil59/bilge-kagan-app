@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -109,9 +110,13 @@ class Store:
         self.conn = sqlite3.connect(path or home() / "chats.sqlite", check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys=ON")
+        self.conn.create_function("fold", 1, fold, deterministic=True)
+        self._prepare()
+
+    def _prepare(self) -> None:
+        """Eksik tabloları ve sütunları ekler."""
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.executescript(SCHEMA)
-        self.conn.create_function("fold", 1, fold, deterministic=True)
         existing = {r["name"] for r in self.conn.execute("PRAGMA table_info(chats)")}
         for column, kind in (
             ("plain", "INTEGER NOT NULL DEFAULT 0"),
@@ -129,6 +134,40 @@ class Store:
     def _all(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
         with self.lock:
             return self.conn.execute(sql, args).fetchall()
+
+    def backup(self, path: Path) -> None:
+        """Bütün sohbetleri, desteleri, koleksiyonları ve istemleri tek dosyaya yazar."""
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.unlink(missing_ok=True)
+        copy = sqlite3.connect(tmp)
+        try:
+            with self.lock:
+                self.conn.backup(copy)
+            copy.execute("PRAGMA journal_mode=DELETE")  # yanında -wal dosyası oluşmasın
+        finally:
+            copy.close()
+        os.replace(tmp, path)
+
+    def restore(self, path: Path, keep: Path) -> None:
+        """Yedektekiler şimdikilerin yerine geçer; şimdikiler önce keep dosyasına yazılır."""
+        file = sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+        source = sqlite3.connect(":memory:")  # path, keep dosyasının kendisi olabilir: önce belleğe alınır
+        try:
+            file.backup(source)
+            file.close()
+            tables = {r[0] for r in source.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            sound = source.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+            if not sound or not {"chats", "messages"} <= tables:
+                raise ValueError("Bu dosya bir Bilge Kağan yedeği değil ya da bozuk.")
+            self.backup(keep)
+            with self.lock:
+                source.backup(self.conn)
+                self._prepare()
+        except sqlite3.DatabaseError as e:
+            raise ValueError("Bu dosya bir Bilge Kağan yedeği değil ya da bozuk.") from e
+        finally:
+            file.close()
+            source.close()
 
     def chats(self) -> list[dict]:
         rows = self._all("SELECT id, title, updated, plain, pinned FROM chats ORDER BY pinned DESC, updated DESC")
@@ -201,6 +240,9 @@ class Store:
             (time.time(),),
         )
         return [dict(r) for r in rows]
+
+    def cards_due(self) -> int:
+        return self._all("SELECT COUNT(*) FROM cards WHERE due <= ?", (time.time(),))[0][0]
 
     def deck(self, deck_id: int) -> dict:
         rows = self._all("SELECT id, name, docs FROM decks WHERE id = ?", (deck_id,))

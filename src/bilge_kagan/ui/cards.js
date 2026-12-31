@@ -115,8 +115,19 @@ export function cardsPage(app, docs) {
           await decks();
         }) }, T.remove)),
       h("h2", K.list), deck.cards.map((c) => cardRow(id, c)),
-      h("h2", K.more), h("p.small.muted", deck.docs.join(", ")),
-      h("div.row", count, makeButton(K.make, () => ({ deck: id, count: Number(count.value) }))));
+      h("h2", K.more), writeCard(id),
+      deck.docs.length > 0 && [h("p.small.muted", K.fromDocs(deck.docs.join(", "))),
+        h("div.row", count, makeButton(K.make, () => ({ deck: id, count: Number(count.value) })))]);
+  }
+
+  function writeCard(deck) {
+    const question = h("textarea", { rows: 2, maxLength: 1000, placeholder: K.question, "aria-label": K.question });
+    const answer = h("textarea", { rows: 2, maxLength: 4000, placeholder: K.answer, "aria-label": K.answer });
+    return h("div.card", h("div.editcard", question, answer, h("div.row", h("button.btn", { onclick: act(async () => {
+      await api("cards", { deck, question: question.value, answer: answer.value });
+      await openDeck(deck);
+      toast(K.added);
+    }) }, K.write))));
   }
 
   function cardRow(deck, card) {
@@ -128,8 +139,8 @@ export function cardsPage(app, docs) {
           await api("cards/" + card.id, undefined, "DELETE");
           row.remove();
         }) }, icon("close"))),
-      h("div", card.answer),
-      h("div.small.muted", sourceLink(card), " · ", K.next(card.due, card.box)));
+      render(card.answer, () => null),
+      h("div.small.muted", sourceLink(card), card.source.title ? " · " : "", K.next(card.due, card.box)));
     const edit = () => {
       const question = h("textarea", { rows: 2, value: card.question, "aria-label": K.question });
       const answer = h("textarea", { rows: 3, value: card.answer, "aria-label": K.answer });
@@ -149,7 +160,7 @@ export function cardsPage(app, docs) {
 
   const sourceLink = (card) => {
     const s = card.source;
-    return h("button.link", { onclick: () => showSource(s, card.answer) }, s.title + (s.page ? `, ${T.chat.page(s.page)}` : ""));
+    return s.title && h("button.link", { onclick: () => showSource(s, card.answer) }, s.title + (s.page ? `, ${T.chat.page(s.page)}` : ""));
   };
 
   // Zamanı gelen kartları sorar; bilinmeyen kart aynı oturumda yeniden gelir. Gelen yoksa destenin hepsi çalışılır.

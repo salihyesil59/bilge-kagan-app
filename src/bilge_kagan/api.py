@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import subprocess
+import time
 import webbrowser
 from collections.abc import Callable
 from pathlib import Path
@@ -32,6 +33,7 @@ CSP = (
     "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 MAX_UPLOAD = 2 * 1024**3
+SAVED_AS = {".md": "Markdown", ".txt": "Metin", ".sqlite": "Yedek"}  # kaydetme penceresindeki dosya türleri
 
 
 class Guard:
@@ -301,12 +303,27 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
         title = engine.store.title(chat_id)
         return save_as(title, ".md", markdown(title, engine.store.messages(chat_id)))
 
-    def save_as(title: str, suffix: str, text: str) -> dict:
+    def ask_path(title: str, suffix: str) -> str:
         name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", title).strip(" .…") or "Bilge Kağan"
-        path = dialogs.save(name + suffix)
+        return dialogs.save(name + suffix)
+
+    def save_as(title: str, suffix: str, text: str) -> dict:
+        path = ask_path(title, suffix)
         if path:
             Path(path).write_text(text, encoding="utf-8")
         return {"saved": path}
+
+    def backup(body, request):
+        path = ask_path(f"Bilge Kağan yedek {time.strftime('%Y-%m-%d')}", ".sqlite")
+        if path:
+            engine.store.backup(Path(path))
+        return {"saved": path}
+
+    def restore(body, request):
+        chosen = dialogs.file((f"{SAVED_AS['.sqlite']} (*.sqlite)",), False)
+        if chosen:
+            engine.restore(Path(chosen[0]))
+        return {"restored": bool(chosen)}
 
     # -- bilgi kartları ------------------------------------------------------
 
@@ -341,6 +358,18 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
             engine.store.grade(card_id, body["known"] is True)
         else:
             engine.store.edit_card(card_id, filled(body, "question", 1000), filled(body, "answer", 4000))
+
+    def add_card(body, request):
+        """Kullanıcının yazdığı ya da sohbetten aldığı kart; deck boşsa name adıyla yeni deste açılır."""
+        question, answer = filled(body, "question", 1000), filled(body, "answer", 4000)
+        given = body.get("source") or {}
+        source = {k: given[k] for k in ("type", "title", "url", "chunk", "path", "page") if k in given}
+        if deck_id := body.get("deck"):
+            engine.store.deck(int(deck_id))  # yoksa KeyError
+        else:
+            deck_id = engine.store.add_deck(filled(body, "name", 120), [])
+        engine.store.add_card(int(deck_id), question, answer, source)
+        return {"deck": deck_id}
 
     async def make_cards(request: Request) -> Response:
         body = await request.json()
@@ -443,8 +472,11 @@ def create(engine: Engine, token: str, dialogs: Dialogs | None = None) -> Guard:
             Route("/api/decks/make", make_cards, methods=["POST"]),
             Route("/api/decks/{id:int}", action(deck), methods=["GET", "PATCH", "DELETE"]),
             post("/api/decks/{id:int}/export", export_deck),
+            post("/api/cards", add_card),
             Route("/api/cards/{id:int}", action(card), methods=["PATCH", "DELETE"]),
             Route("/api/ask", ask, methods=["POST"]),
+            post("/api/backup", backup),
+            post("/api/restore", restore),
             post("/api/stop", stop),
             post("/api/wake", wake),
             Mount("/ui", StaticFiles(directory=UI)),

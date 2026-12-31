@@ -14,6 +14,7 @@ from bilge_kagan.agent import Agent, explain, wants_summary
 from bilge_kagan.downloads import Jobs
 from bilge_kagan.library import LibraryService
 from bilge_kagan.models import Models
+from bilge_kagan.paths import home
 from bilge_kagan.runtime import Runtime
 from bilge_kagan.settings import Settings, validate
 from bilge_kagan.store import Store
@@ -438,6 +439,8 @@ class Engine:
         """Belgelerden bilgi kartı hazırlar; kartlar çıktıkça kaydedilir. deck_id verilirse o desteye eklenir."""
         with self._talking():
             deck = self.store.deck(deck_id) if deck_id else {"docs": docs, "cards": []}
+            if not deck["docs"]:
+                raise ValueError("Önce belge seçin.")
             made = 0
             try:
                 for event in self._agent(deck["docs"]).cards(count, deck["cards"], self._stop):
@@ -505,6 +508,15 @@ class Engine:
     def stop_answer(self) -> None:
         self._stop.set()
 
+    def restore(self, path: Path) -> None:
+        """Sohbetleri ve kartları yedekten geri yükler; şimdikiler veri klasöründe "chats-onceki.sqlite" olarak kalır."""
+        if not self._answering.acquire(blocking=False):
+            raise Busy("Önce süren cevabın bitmesini bekleyin.")
+        try:
+            self.store.restore(path, home() / "chats-onceki.sqlite")
+        finally:
+            self._answering.release()
+
     # -- durum -------------------------------------------------------------------
 
     def state(self) -> dict:
@@ -520,6 +532,7 @@ class Engine:
             "remote": {"model": self.remote.model, "models": self.remote.models, "key": remote.has_key()},
             "embed": {"state": self.embed.state, "error": self.embed.error},
             "library": self.library.status(),
+            "cards_due": self.store.cards_due(),
             "update": self.updates.info(),
             "models_dir": str(self.settings.models_dir()),
             "runtime_dir": str(self.runtime.root),

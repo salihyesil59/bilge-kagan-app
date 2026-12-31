@@ -1,10 +1,12 @@
 import { cardsPage } from "./cards.js";
 import { ChatView } from "./chat.js";
 import { aboutPage, hasChatModel, libraryPage, modelsPage, settingsPage, setupPage } from "./pages.js";
+import { stopSpeaking } from "./speech.js";
 import { T } from "./tr.js";
 import { act, api, h, icon, modelButton, toast } from "./util.js";
 
 const PAGES = { library: libraryPage, cards: cardsPage, models: modelsPage, settings: settingsPage, about: aboutPage, setup: setupPage };
+const ZOOM = { small: 0.9, normal: 1, large: 1.15, huge: 1.3 };
 const side = document.getElementById("side");
 const main = document.getElementById("main");
 
@@ -18,6 +20,7 @@ const app = {
   async go(name, id, plain = false) {
     if (name === this.name && name !== "chat" && !id) return;
     this.name = name;
+    stopSpeaking();
     document.getElementById("panel").hidden = true;
     if (name === "chat") {
       this.chat ??= new ChatView(this);
@@ -138,13 +141,14 @@ const statusText = h("span");
 const statusModel = h("span.name");
 const status = h("button.status", { onclick: () => app.go("models") }, statusText, statusModel);
 const dock = h("div.dock", status);
+const due = h("span.badge", { title: T.cards.dueHelp, hidden: true });
 side.append(
   h("div.brand", T.app, h("span.rune", { lang: "otk" }, "𐰋")),
   h("button.btn", { title: "Ctrl+N", onclick: () => app.go("chat", null) }, icon("plus"), T.newChat),
   h("button.btn", { title: T.chat.helloPlain, onclick: () => app.go("chat", null, true) }, icon("plain"), T.plainChat),
   search,
   h("div", { id: "chats" }),
-  ...["library", "cards", "models", "settings", "about"].map((p) => h("div.item.nav", { "data-key": p }, h("button", { onclick: () => app.go(p) }, icon(p), T.pages[p]))),
+  ...["library", "cards", "models", "settings", "about"].map((p) => h("div.item.nav", { "data-key": p }, h("button", { onclick: () => app.go(p) }, icon(p), T.pages[p], p === "cards" && due))),
   news, modelNews, dock);
 
 async function refresh(force) {
@@ -155,6 +159,8 @@ async function refresh(force) {
   }
   state.recommended = app.recommended;
   app.state = state;
+  document.documentElement.style.colorScheme = state.settings.theme === "system" ? "" : state.settings.theme;
+  document.documentElement.style.zoom = ZOOM[state.settings.text_size];
   return state;
 }
 
@@ -171,6 +177,8 @@ function show(state) {
     drawn = state.chat.state + remote;
     dock.replaceChildren(status, modelButton(app, state, "button.btn.mini"));
   }
+  due.hidden = !state.cards_due;
+  due.textContent = state.cards_due;
   modelNews.hidden = !state.models.some((m) => m.outdated);
   news.hidden = !state.update.version;
   news.textContent = T.newVersion(state.update.version);
